@@ -1,5 +1,3 @@
-@file:OptIn(androidx.media3.common.util.UnstableApi::class)
-
 package com.automontage.pro
 
 import android.content.ContentValues
@@ -12,18 +10,24 @@ import android.graphics.LinearGradient
 import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.Path
-import android.graphics.PorterDuff
 import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.Typeface
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
+import android.os.Handler
+import android.os.Looper
 import android.provider.MediaStore
+import androidx.exifinterface.media.ExifInterface
+import androidx.media3.common.Effect
 import androidx.media3.common.MediaItem
+import androidx.media3.common.audio.AudioProcessor
+import androidx.media3.common.audio.BaseAudioProcessor
+import androidx.media3.common.util.UnstableApi
 import androidx.media3.effect.BitmapOverlay
-import androidx.media3.effect.MatrixTransformation
 import androidx.media3.effect.OverlayEffect
+import androidx.media3.effect.ScaleAndRotateTransformation
 import androidx.media3.transformer.Composition
 import androidx.media3.transformer.EditedMediaItem
 import androidx.media3.transformer.EditedMediaItemSequence
@@ -31,45 +35,159 @@ import androidx.media3.transformer.Effects
 import androidx.media3.transformer.ExportException
 import androidx.media3.transformer.ExportResult
 import androidx.media3.transformer.Transformer
-import com.google.common.collect.ImmutableList
 import java.io.File
 import java.io.FileInputStream
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.exp
+import kotlin.math.max
+import kotlin.math.min
 import kotlin.math.sin
+import kotlin.math.sqrt
+import kotlin.math.tanh
 
+@UnstableApi
 object VideoMontageEngine {
 
-    fun decodeSampledOverlayBitmap(context: Context, uri: Uri, maxDim: Int = 1080): Bitmap? {
+    fun decodeSampledOverlayBitmap(context: Context, uri: Uri, maxDimension: Int): Bitmap? {
         return try {
-            val optsBounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             context.contentResolver.openInputStream(uri)?.use { stream ->
-                BitmapFactory.decodeStream(stream, null, optsBounds)
+                BitmapFactory.decodeStream(stream, null, boundsOpts)
             }
             var sampleSize = 1
-            while (optsBounds.outWidth / sampleSize > maxDim || optsBounds.outHeight / sampleSize > maxDim) {
+            while (boundsOpts.outWidth / sampleSize > maxDimension ||
+                boundsOpts.outHeight / sampleSize > maxDimension
+            ) {
                 sampleSize *= 2
             }
-            val optsDecode = BitmapFactory.Options().apply { inSampleSize = sampleSize }
-            context.contentResolver.openInputStream(uri)?.use { stream ->
-                BitmapFactory.decodeStream(stream, null, optsDecode)
+            val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
+            val rawBitmap = context.contentResolver.openInputStream(uri)?.use { stream ->
+                BitmapFactory.decodeStream(stream, null, decodeOpts)
+            } ?: return null
+
+            val rotationDeg = readExifRotation(context, uri)
+            if (rotationDeg == 0) {
+                rawBitmap
+            } else {
+                val matrix = Matrix().apply { postRotate(rotationDeg.toFloat()) }
+                val rotated = Bitmap.createBitmap(
+                    rawBitmap, 0, 0, rawBitmap.width, rawBitmap.height, matrix, true
+                )
+                if (rotated != rawBitmap) rawBitmap.recycle()
+                rotated
             }
         } catch (_: Exception) {
             null
         }
     }
 
-    fun createBlurredAmbientBackdrop(src: Bitmap): Bitmap {
-        val tinyW = 28
-        val tinyH = ((src.height.toFloat() / src.width.toFloat().coerceAtLeast(1f)) * tinyW)
-            .toInt()
-            .coerceIn(18, 56)
-        val downscaled = Bitmap.createScaledBitmap(src, tinyW, tinyH, true)
-        val upscaled = Bitmap.createScaledBitmap(downscaled, tinyW * 6, tinyH * 6, true)
-        if (downscaled != upscaled) downscaled.recycle()
+    private fun readExifRotation(context: Context, uri: Uri): Int {
+        return try {
+            context.contentResolver.openInputStream(uri)?.use { stream ->
+                val exif = ExifInterface(stream)
+                when (exif.getAttributeInt(
+                    ExifInterface.TAG_ORIENTATION,
+                    ExifInterface.ORIENTATION_NORMAL
+                )) {
+                    ExifInterface.ORIENTATION_ROTATE_90 -> 90
+                    ExifInterface.ORIENTATION_ROTATE_180 -> 180
+                    ExifInterface.ORIENTATION_ROTATE_270 -> 270
+                    else -> 0
+                }
+            } ?: 0
+        } catch (_: Exception) {
+            0
+        }
+    }
 
-        val canvas = Canvas(upscaled)
-        canvas.drawColor(Color.argb(115, 6, 10, 20))
-        return upscaled
+    fun createBlurredAmbientBackdrop(source: Bitmap): Bitmap {
+        val targetW = 72
+        val targetH = 128
+        val small = Bitmap.createScaledBitmap(source, targetW, targetH, true)
+        val blurred = fastStackBlur(small, 10)
+        if (blurred != small) small.recycle()
+
+        val dimCanvas = Canvas(blurred)
+        dimCanvas.drawColor(Color.argb(95, 8, 12, 22))
+        return blurred
+    }
+
+    private fun fastStackBlur(src: Bitmap, radius: Int): Bitmap {
+        val w = src.width
+        val h = src.height
+        val pix = IntArray(w * h)
+        src.getPixels(pix, 0, w, 0, 0, w, h)
+
+        val wm = w - 1
+        val hm = h - 1
+        val div = radius + radius + 1
+        val r = IntArray(w * h)
+        val g = IntArray(w * h)
+        val b = IntArray(w * h)
+        val vmin = IntArray(max(w, h))
+
+        var yw = 0
+        var yi = 0
+        for (y in 0 until h) {
+            var rsum = 0
+            var gsum = 0
+            var bsum = 0
+            for (i in -radius..radius) {
+                val p = pix[yi + min(wm, max(i, 0))]
+                rsum += (p shr 16) and 0xff
+                gsum += (p shr 8) and 0xff
+                bsum += p and 0xff
+            }
+            for (x in 0 until w) {
+                r[yi] = rsum / div
+                g[yi] = gsum / div
+                b[yi] = bsum / div
+
+                if (y == 0) vmin[x] = min(x + radius + 1, wm)
+                val p1 = pix[yw + vmin[x]]
+                val p2 = pix[yw + max(x - radius, 0)]
+
+                rsum += ((p1 shr 16) and 0xff) - ((p2 shr 16) and 0xff)
+                gsum += ((p1 shr 8) and 0xff) - ((p2 shr 8) and 0xff)
+                bsum += (p1 and 0xff) - (p2 and 0xff)
+                yi++
+            }
+            yw += w
+        }
+
+        for (x in 0 until w) {
+            var rsum = 0
+            var gsum = 0
+            var bsum = 0
+            var yp = -radius * w
+            for (i in -radius..radius) {
+                yi = max(0, yp) + x
+                rsum += r[yi]
+                gsum += g[yi]
+                bsum += b[yi]
+                yp += w
+            }
+            yi = x
+            for (y in 0 until h) {
+                pix[yi] = (0xff shl 24) or (rsum / div shl 16) or (gsum / div shl 8) or (bsum / div)
+                if (x == 0) vmin[y] = min(y + radius + 1, hm) * w
+                val p1 = x + vmin[y]
+                val p2 = x + max(y - radius, 0) * w
+
+                rsum += r[p1] - r[p2]
+                gsum += g[p1] - g[p2]
+                bsum += b[p1] - b[p2]
+                yi += w
+            }
+        }
+
+        val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        out.setPixels(pix, 0, w, 0, 0, w, h)
+        return out
     }
 
     fun exportMontageVideo(
@@ -82,778 +200,727 @@ object VideoMontageEngine {
         onCompleted: (String) -> Unit,
         onError: (String) -> Unit
     ) {
-        val outWidth = if (videoWidth >= videoHeight) 1920 else 1080
-        val outHeight = if (videoWidth >= videoHeight) 1080 else 1920
+        val mainHandler = Handler(Looper.getMainLooper())
+        try {
+            val isPortrait = videoHeight >= videoWidth
+            val outW = if (isPortrait) 1080 else 1920
+            val outH = if (isPortrait) 1920 else 1080
 
-        val clips = if (config.autoJumpCutEnabled && config.jumpCutClips.isNotEmpty()) {
-            config.jumpCutClips
-        } else {
-            listOf(JumpCutClip(0L, durationMs, 0L, durationMs))
-        }
+            val activeClips = if (config.autoJumpCutEnabled && config.jumpCutClips.isNotEmpty()) {
+                config.jumpCutClips
+            } else {
+                listOf(JumpCutClip(0L, durationMs.coerceAtLeast(1000L), 0L, durationMs.coerceAtLeast(1000L)))
+            }
 
-        val finalTimelineDurationMs = clips.last().outputEndMs.coerceAtLeast(1000L)
+            val editedItems = mutableListOf<EditedMediaItem>()
+            for ((index, clip) in activeClips.withIndex()) {
+                val (srcStartMs, srcEndMs, _, _) = clip
+                val safeEndMs = srcEndMs.coerceAtLeast(srcStartMs + 300L)
 
-        val jumpCutBoundaries = if (clips.size > 1) {
-            clips.drop(1).map { it.outputStartMs }
-        } else {
-            config.transitionTimestampsMs
-        }
-        val allSfxTimestamps = (jumpCutBoundaries + config.overlayImages.map { it.startMs })
-            .distinct()
-            .sorted()
+                val mediaItem = MediaItem.Builder()
+                    .setUri(inputUri)
+                    .setClippingConfiguration(
+                        MediaItem.ClippingConfiguration.Builder()
+                            .setStartPositionMs(srcStartMs.coerceAtLeast(0L))
+                            .setEndPositionMs(safeEndMs)
+                            .build()
+                    )
+                    .build()
 
-        val effectiveConfig = config.copy(transitionTimestampsMs = jumpCutBoundaries)
+                val clipEffects = mutableListOf<Effect>()
+                val zoomScale = computeZoomForClip(config.zoomModeIndex, index)
+                if (zoomScale != 1.0f) {
+                    clipEffects.add(
+                        ScaleAndRotateTransformation.Builder()
+                            .setScale(zoomScale, zoomScale)
+                            .build()
+                    )
+                }
 
-        val hookSfx = SoundFxGenerator.generateSfxPcm(SoundFxGenerator.getHookSfxType(config.hookType))
-        val transSfx = SoundFxGenerator.generateSfxPcm(config.sfxIndex)
-
-        val editedItems = mutableListOf<EditedMediaItem>()
-
-        for ((clipIndex, clip) in clips.withIndex()) {
-            val mediaItemBuilder = MediaItem.Builder().setUri(inputUri)
-            if (clips.size > 1 || clip.sourceStartMs > 0L || clip.sourceEndMs < durationMs) {
-                mediaItemBuilder.setClippingConfiguration(
-                    MediaItem.ClippingConfiguration.Builder()
-                        .setStartPositionMs(clip.sourceStartMs)
-                        .setEndPositionMs(clip.sourceEndMs)
+                editedItems.add(
+                    EditedMediaItem.Builder(mediaItem)
+                        .setEffects(Effects(emptyList(), clipEffects))
                         .build()
                 )
             }
 
-            val audioProcessor = SfxMixerAudioProcessor(
-                clipOffsetMs = clip.outputStartMs,
+            val dynamicOverlay = DynamicMontageOverlay(outW, outH, config)
+            val overlayEffect = OverlayEffect(listOf(dynamicOverlay))
+
+            val vocalDspProcessor = VocalStudioDspProcessor(
                 noiseReductionEnabled = config.noiseReductionEnabled,
                 cathedralReverbEnabled = config.cathedralReverbEnabled,
-                hookSfxPcm44k = hookSfx,
-                transitionSfxPcm44k = transSfx,
-                transitionTimestampsMs = allSfxTimestamps
+                sfxIndex = config.sfxIndex,
+                sfxTimestampsMs = config.transitionTimestampsMs
             )
 
-            val zoomTransformation = MatrixTransformation { presentationTimeUs ->
-                val localMs = presentationTimeUs / 1000L
-                val globalMs = clip.outputStartMs + localMs
-                val matrix = Matrix()
-                val scale = computeZoomScale(
-                    globalTimeMs = globalMs,
-                    localTimeMs = localMs,
-                    clipDurationMs = (clip.outputEndMs - clip.outputStartMs).coerceAtLeast(350L),
-                    clipIndex = clipIndex,
-                    totalDurationMs = finalTimelineDurationMs,
-                    config = effectiveConfig
-                )
-                matrix.setScale(scale, scale)
-                matrix
+            val sequence = EditedMediaItemSequence(editedItems)
+            val composition = Composition.Builder(listOf(sequence))
+                .setEffects(Effects(listOf(vocalDspProcessor), listOf(overlayEffect)))
+                .build()
+
+            val tempOutFile = File(
+                context.cacheDir,
+                "automontage_v4_${System.currentTimeMillis()}.mp4"
+            )
+            if (tempOutFile.exists()) tempOutFile.delete()
+
+            val transformer = Transformer.Builder(context)
+                .addListener(object : Transformer.Listener {
+                    override fun onCompleted(composition: Composition, exportResult: ExportResult) {
+                        dynamicOverlay.release()
+                        val savedLocation = saveToPublicMoviesGallery(context, tempOutFile)
+                        tempOutFile.delete()
+                        mainHandler.post {
+                            onCompleted(savedLocation)
+                        }
+                    }
+
+                    override fun onError(
+                        composition: Composition,
+                        exportResult: ExportResult,
+                        exportException: ExportException
+                    ) {
+                        dynamicOverlay.release()
+                        tempOutFile.delete()
+                        mainHandler.post {
+                            onError(exportException.localizedMessage ?: "خطأ غير متوقع في الرندر")
+                        }
+                    }
+                })
+                .build()
+
+            transformer.start(composition, tempOutFile.absolutePath)
+        } catch (e: Exception) {
+            mainHandler.post {
+                onError(e.localizedMessage ?: "تعذر تشغيل محرك المونتاج")
             }
-
-            val dynamicOverlay = MontageCanvasOverlay(
-                width = outWidth,
-                height = outHeight,
-                clipOffsetMs = clip.outputStartMs,
-                config = effectiveConfig
-            )
-            val overlayEffect = OverlayEffect(ImmutableList.of(dynamicOverlay))
-
-            val effects = Effects(
-                listOf(audioProcessor),
-                listOf(zoomTransformation, overlayEffect)
-            )
-
-            editedItems.add(
-                EditedMediaItem.Builder(mediaItemBuilder.build())
-                    .setEffects(effects)
-                    .build()
-            )
         }
-
-        val sequence = EditedMediaItemSequence(editedItems)
-        val composition = Composition.Builder(listOf(sequence)).build()
-
-        val tempOutFile = File(context.cacheDir, "montage_ai_${System.currentTimeMillis()}.mp4")
-        if (tempOutFile.exists()) tempOutFile.delete()
-
-        val transformer = Transformer.Builder(context)
-            .addListener(object : Transformer.Listener {
-                override fun onCompleted(comp: Composition, exportResult: ExportResult) {
-                    val savedPath = saveVideoToGallery(context, tempOutFile)
-                    tempOutFile.delete()
-                    config.overlayImages.forEach {
-                        if (!it.bitmap.isRecycled) it.bitmap.recycle()
-                        if (!it.blurredBackdrop.isRecycled) it.blurredBackdrop.recycle()
-                    }
-                    onCompleted(savedPath)
-                }
-
-                override fun onError(
-                    comp: Composition,
-                    exportResult: ExportResult,
-                    exportException: ExportException
-                ) {
-                    tempOutFile.delete()
-                    config.overlayImages.forEach {
-                        if (!it.bitmap.isRecycled) it.bitmap.recycle()
-                        if (!it.blurredBackdrop.isRecycled) it.blurredBackdrop.recycle()
-                    }
-                    onError(exportException.localizedMessage ?: "حدث خطأ أثناء معالجة الفيديو")
-                }
-            })
-            .build()
-
-        transformer.start(composition, tempOutFile.absolutePath)
     }
 
-    private fun computeZoomScale(
-        globalTimeMs: Long,
-        localTimeMs: Long,
-        clipDurationMs: Long,
-        clipIndex: Int,
-        totalDurationMs: Long,
-        config: MontageConfig
-    ): Float {
-        val total = totalDurationMs.coerceAtLeast(1000L)
-        val progress = (globalTimeMs.toFloat() / total.toFloat()).coerceIn(0f, 1f)
-
-        var transitionPunch = 0f
-        for (cutMs in config.transitionTimestampsMs) {
-            val diff = globalTimeMs - cutMs
-            if (diff in 0L..250L) {
-                val p = 1f - (diff / 250f)
-                transitionPunch = 0.14f * sin(p * PI).toFloat()
-                break
-            }
-        }
-
-        val baseScale = when (config.zoomModeIndex) {
-            0 -> {
-                if (config.autoJumpCutEnabled && config.jumpCutClips.size > 1) {
-                    val localP = (localTimeMs.toFloat() / clipDurationMs.toFloat()).coerceIn(0f, 1f)
-                    if (clipIndex % 2 == 0) 1.0f + 0.16f * localP else 1.16f - 0.16f * localP
-                } else {
-                    val cycle = (globalTimeMs / 2600L).toInt()
-                    val localP = ((globalTimeMs % 2600L) / 2600f).coerceIn(0f, 1f)
-                    if (cycle % 2 == 0) 1.0f + 0.18f * localP else 1.18f - 0.18f * localP
-                }
-            }
-            1 -> 1.0f + 0.22f * progress
-            2 -> 1.22f - 0.22f * progress
+    private fun computeZoomForClip(zoomModeIndex: Int, clipIndex: Int): Float {
+        return when (zoomModeIndex) {
+            0 -> if (clipIndex % 2 == 1) 1.09f else 1.0f
+            1 -> 1.08f
+            2 -> 1.05f
             else -> 1.0f
         }
-
-        return (baseScale + transitionPunch).coerceIn(1.0f, 1.42f)
     }
 
-    private fun saveVideoToGallery(context: Context, tempFile: File): String {
-        val fileName = "AutoMontageAI_${System.currentTimeMillis()}.mp4"
+    private fun saveToPublicMoviesGallery(context: Context, sourceFile: File): String {
+        val fileName = "AutoMontage_${System.currentTimeMillis()}.mp4"
         return try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 val values = ContentValues().apply {
                     put(MediaStore.Video.Media.DISPLAY_NAME, fileName)
                     put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
-                    put(MediaStore.Video.Media.RELATIVE_PATH, Environment.DIRECTORY_MOVIES + "/AutoMontagePro")
+                    put(
+                        MediaStore.Video.Media.RELATIVE_PATH,
+                        Environment.DIRECTORY_MOVIES + "/AutoMontagePro"
+                    )
                     put(MediaStore.Video.Media.IS_PENDING, 1)
                 }
                 val resolver = context.contentResolver
-                val uri = resolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values)
-                if (uri != null) {
-                    resolver.openOutputStream(uri)?.use { out ->
-                        FileInputStream(tempFile).use { input ->
+                val collection = MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+                val itemUri = resolver.insert(collection, values)
+                if (itemUri != null) {
+                    resolver.openOutputStream(itemUri)?.use { out ->
+                        FileInputStream(sourceFile).use { input ->
                             input.copyTo(out)
                         }
                     }
                     values.clear()
                     values.put(MediaStore.Video.Media.IS_PENDING, 0)
-                    resolver.update(uri, values, null, null)
+                    resolver.update(itemUri, values, null, null)
                     "Movies/AutoMontagePro/$fileName"
                 } else {
-                    tempFile.absolutePath
+                    sourceFile.absolutePath
                 }
             } else {
-                val dir = File(
+                val moviesDir = File(
                     Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MOVIES),
                     "AutoMontagePro"
                 )
-                dir.mkdirs()
-                val dest = File(dir, fileName)
-                tempFile.copyTo(dest, overwrite = true)
-                dest.absolutePath
+                if (!moviesDir.exists()) moviesDir.mkdirs()
+                val destFile = File(moviesDir, fileName)
+                sourceFile.copyTo(destFile, overwrite = true)
+                destFile.absolutePath
             }
         } catch (_: Exception) {
-            tempFile.absolutePath
+            sourceFile.absolutePath
         }
     }
 
-    private class MontageCanvasOverlay(
+    private class DynamicMontageOverlay(
         private val width: Int,
         private val height: Int,
-        private val clipOffsetMs: Long,
         private val config: MontageConfig
     ) : BitmapOverlay() {
 
-        private val bitmapA = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
-        private val bitmapB = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
-        private var useA = true
+        private val pingPongBitmaps = arrayOf(
+            Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888),
+            Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        )
+        private val pingPongCanvases = arrayOf(
+            Canvas(pingPongBitmaps[0]),
+            Canvas(pingPongBitmaps[1])
+        )
+        private var bufferIdx = 0
 
-        private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
-        private val imgPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
-        private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        private val resolvedHookText: String = resolveHookHeadline(config)
+
+        private val hookBgPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val hookBorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
+            strokeWidth = width * 0.0055f
         }
-        private val badgePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        private val hookTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
             textAlign = Paint.Align.CENTER
-        }
-        private val wordPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-            textAlign = Paint.Align.RIGHT
+            setShadowLayer(12f, 0f, 4f, Color.argb(220, 0, 0, 0))
         }
-        private val clipPath = Path()
+        private val badgeBgPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val badgeTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.BLACK
+            textAlign = Paint.Align.CENTER
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        }
+
+        private val cardClipPath = Path()
+        private val cardBorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = width * 0.006f
+            color = Color.parseColor("#00F5D4")
+        }
+
+        private val captionBoxPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val captionTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            textAlign = Paint.Align.LEFT
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        }
+        private val activeWordPillPaint = Paint(Paint.ANTI_ALIAS_FLAG)
 
         override fun getBitmap(presentationTimeUs: Long): Bitmap {
-            val bmp = if (useA) bitmapA else bitmapB
-            useA = !useA
+            bufferIdx = 1 - bufferIdx
+            val bmp = pingPongBitmaps[bufferIdx]
+            val canvas = pingPongCanvases[bufferIdx]
+            bmp.eraseColor(Color.TRANSPARENT)
 
-            val canvas = Canvas(bmp)
-            canvas.drawColor(Color.TRANSPARENT, PorterDuff.Mode.CLEAR)
-
-            val timeMs = clipOffsetMs + (presentationTimeUs / 1000L)
+            val timeMs = presentationTimeUs / 1000L
 
             drawOverlayImages(canvas, timeMs)
-
-            if (timeMs in 0L..3200L) {
-                val hookProgress = (timeMs / 3200f).coerceIn(0f, 1f)
-                drawProHookBanner(canvas, timeMs, hookProgress)
-            }
-
-            drawTransitionEffect(canvas, timeMs)
-
+            drawProHookBanner(canvas, timeMs)
             if (config.captionsEnabled && config.captions.isNotEmpty()) {
-                drawProActiveCaption(canvas, timeMs)
+                drawAnimatedCaptions(canvas, timeMs)
             }
+            drawTransitionFlash(canvas, timeMs)
 
             return bmp
         }
 
+        private fun resolveHookHeadline(cfg: MontageConfig): String {
+            val manual = cfg.hookHeadline.trim()
+            if (manual.isNotEmpty()) return manual
+
+            val fullText = cfg.captions.joinToString(" ") { it.text }
+            return when {
+                fullText.contains("الاهلي") || fullText.contains("الأهلي") -> "إيه الاحتفال ده يا جماعة؟! 🔥⚽"
+                fullText.contains("الزمالك") -> "كلام ناري عن الزمالك! ⚡🔥"
+                fullText.contains("امام") || fullText.contains("إمام") -> "لقطة مثيرة للجدل! 😱🔥"
+                fullText.isNotBlank() -> {
+                    val firstWords = fullText.split(Regex("\\s+")).take(4).joinToString(" ")
+                    "$firstWords 🔥"
+                }
+                else -> "شاهد للنهاية! ⚡🔥"
+            }
+        }
+
+        private fun drawProHookBanner(canvas: Canvas, timeMs: Long) {
+            val hookEndMs = 3800L
+            if (timeMs < 0L || timeMs > hookEndMs) return
+
+            val enterProgress = (timeMs.toFloat() / 360f).coerceIn(0f, 1f)
+            val exitProgress = ((hookEndMs - timeMs).toFloat() / 320f).coerceIn(0f, 1f)
+
+            // Spring overshoot curve for punchy entrance
+            val springScale = if (enterProgress < 1f) {
+                val t = enterProgress - 1f
+                1f + t * t * (2.6f * t + 1.6f)
+            } else {
+                1f + 0.018f * sin((timeMs / 180.0)).toFloat()
+            }
+
+            val alphaFactor = min(enterProgress * 1.4f, exitProgress).coerceIn(0f, 1f)
+            if (alphaFactor <= 0.02f) return
+
+            val slideY = (1f - enterProgress) * (-height * 0.06f) - (1f - exitProgress) * (height * 0.05f)
+
+            val (primaryAccent, secondaryAccent, hookEmoji) = getHookVisualTheme(config.hookType)
+
+            val bannerW = width * 0.88f
+            val bannerH = height * 0.088f
+            val centerX = width * 0.5f
+            val centerY = height * 0.115f + slideY
+
+            canvas.save()
+            canvas.translate(centerX, centerY)
+            canvas.scale(springScale, springScale)
+
+            val rect = RectF(-bannerW / 2f, -bannerH / 2f, bannerW / 2f, bannerH / 2f)
+            val cornerRadius = bannerH * 0.28f
+
+            // Dark glassmorphic pill background
+            hookBgPaint.shader = LinearGradient(
+                rect.left, rect.top, rect.right, rect.bottom,
+                intArrayOf(
+                    Color.argb((235 * alphaFactor).toInt(), 12, 16, 28),
+                    Color.argb((240 * alphaFactor).toInt(), 24, 14, 38)
+                ),
+                null,
+                Shader.TileMode.CLAMP
+            )
+            canvas.drawRoundRect(rect, cornerRadius, cornerRadius, hookBgPaint)
+
+            // Animated sweeping neon border
+            val sweepPhase = ((timeMs % 1400L) / 1400f) * bannerW * 2f - bannerW
+            hookBorderPaint.shader = LinearGradient(
+                rect.left + sweepPhase, rect.top,
+                rect.left + sweepPhase + bannerW * 0.65f, rect.bottom,
+                intArrayOf(primaryAccent, Color.WHITE, secondaryAccent),
+                null,
+                Shader.TileMode.MIRROR
+            )
+            hookBorderPaint.alpha = (255 * alphaFactor).toInt()
+            canvas.drawRoundRect(rect, cornerRadius, cornerRadius, hookBorderPaint)
+
+            // Top floating hook tag badge
+            val tagW = bannerW * 0.30f
+            val tagH = bannerH * 0.34f
+            val tagRect = RectF(-tagW / 2f, rect.top - tagH * 0.55f, tagW / 2f, rect.top + tagH * 0.45f)
+            badgeBgPaint.color = primaryAccent
+            badgeBgPaint.alpha = (255 * alphaFactor).toInt()
+            canvas.drawRoundRect(tagRect, tagH * 0.5f, tagH * 0.5f, badgeBgPaint)
+
+            badgeTextPaint.textSize = tagH * 0.64f
+            badgeTextPaint.alpha = (255 * alphaFactor).toInt()
+            val badgeBaseline = tagRect.centerY() - (badgeTextPaint.descent() + badgeTextPaint.ascent()) / 2f
+            canvas.drawText("$hookEmoji ترند الآن", 0f, badgeBaseline, badgeTextPaint)
+
+            // Main hook headline fitted cleanly inside banner
+            var fontSize = bannerH * 0.40f
+            hookTextPaint.textSize = fontSize
+            while (hookTextPaint.measureText(resolvedHookText) > bannerW * 0.88f && fontSize > 24f) {
+                fontSize -= 2f
+                hookTextPaint.textSize = fontSize
+            }
+            hookTextPaint.alpha = (255 * alphaFactor).toInt()
+            val textBaseline = rect.centerY() + (tagH * 0.14f) -
+                (hookTextPaint.descent() + hookTextPaint.ascent()) / 2f
+            canvas.drawText(resolvedHookText, 0f, textBaseline, hookTextPaint)
+
+            canvas.restore()
+        }
+
+        private fun getHookVisualTheme(hookType: HookType): Triple<Int, Int, String> {
+            val name = hookType.name.uppercase()
+            return when {
+                name.contains("FIRE") || name.contains("FLAME") ->
+                    Triple(Color.parseColor("#FF5E1A"), Color.parseColor("#FFD166"), "🔥")
+                name.contains("ALERT") || name.contains("SIREN") || name.contains("RED") ->
+                    Triple(Color.parseColor("#FF2A5F"), Color.parseColor("#FF9F1C"), "🚨")
+                name.contains("NEON") || name.contains("CYBER") ->
+                    Triple(Color.parseColor("#B5179E"), Color.parseColor("#00F5D4"), "⚡")
+                name.contains("GOLD") || name.contains("CROWN") ->
+                    Triple(Color.parseColor("#FFD700"), Color.parseColor("#FF8C00"), "👑")
+                else ->
+                    Triple(Color.parseColor("#00F5D4"), Color.parseColor("#3A86FF"), "⚡")
+            }
+        }
+
         private fun drawOverlayImages(canvas: Canvas, timeMs: Long) {
-            val activeImg = config.overlayImages.lastOrNull { timeMs in it.startMs..it.endMs } ?: return
-            if (activeImg.bitmap.isRecycled) return
+            for (item in config.overlayImages) {
+                val (fgBmp, bgBmp, startMs, endMs) = item
+                if (timeMs !in startMs..endMs) continue
 
-            val w = width.toFloat()
-            val h = height.toFloat()
-            val elapsed = (timeMs - activeImg.startMs).coerceAtLeast(0L)
-            val remaining = (activeImg.endMs - timeMs).coerceAtLeast(0L)
-            val totalDur = (activeImg.endMs - activeImg.startMs).coerceAtLeast(300L)
+                val enterAlpha = ((timeMs - startMs).toFloat() / 220f).coerceIn(0f, 1f)
+                val exitAlpha = ((endMs - timeMs).toFloat() / 220f).coerceIn(0f, 1f)
+                val alpha = min(enterAlpha, exitAlpha).coerceIn(0f, 1f)
+                val popScale = 0.92f + 0.08f * enterAlpha
 
-            val enterP = (elapsed / 220f).coerceIn(0f, 1f)
-            val exitP = (remaining / 200f).coerceIn(0f, 1f)
-            val alphaFactor = minOf(enterP, exitP)
-            val lifeProgress = (elapsed.toFloat() / totalDur.toFloat()).coerceIn(0f, 1f)
-
-            val springScale = if (enterP < 1f) (0.90f + 0.10f * sin(enterP * (PI / 2.0)).toFloat()) else 1.0f
-            val kenBurnsScale = 1.0f + 0.06f * lifeProgress
-
-            val srcW = activeImg.bitmap.width.toFloat().coerceAtLeast(1f)
-            val srcH = activeImg.bitmap.height.toFloat().coerceAtLeast(1f)
-            val aspect = srcW / srcH
-
-            val frameRect = when (config.imageLayoutModeIndex) {
-                1 -> {
-                    paint.style = Paint.Style.FILL
-                    paint.color = Color.argb((225 * alphaFactor).toInt(), 6, 10, 18)
-                    canvas.drawRect(0f, 0f, w, h, paint)
-                    RectF(w * 0.06f, h * 0.11f, w * 0.94f, h * 0.77f)
+                val cardRect = when (config.imageLayoutModeIndex) {
+                    1 -> RectF(0f, 0f, width.toFloat(), height.toFloat())
+                    2 -> RectF(width * 0.54f, height * 0.18f, width * 0.95f, height * 0.44f)
+                    else -> RectF(width * 0.06f, height * 0.05f, width * 0.94f, height * 0.56f)
                 }
-                2 -> {
-                    RectF(w * 0.46f, h * 0.06f, w * 0.94f, h * 0.36f)
+
+                canvas.save()
+                canvas.translate(cardRect.centerX(), cardRect.centerY())
+                canvas.scale(popScale, popScale)
+                canvas.translate(-cardRect.centerX(), -cardRect.centerY())
+
+                val radius = if (config.imageLayoutModeIndex == 1) 0f else width * 0.036f
+                cardClipPath.reset()
+                cardClipPath.addRoundRect(cardRect, radius, radius, Path.Direction.CW)
+                canvas.clipPath(cardClipPath)
+
+                val imgPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
+                    this.alpha = (255 * alpha).toInt()
                 }
-                else -> {
-                    RectF(w * 0.08f, h * 0.13f, w * 0.92f, h * 0.49f)
+                canvas.drawBitmap(bgBmp, null, cardRect, imgPaint)
+
+                // Fit foreground image proportionally without distortion
+                val scale = min(
+                    cardRect.width() / fgBmp.width.toFloat(),
+                    cardRect.height() / fgBmp.height.toFloat()
+                )
+                val drawW = fgBmp.width * scale
+                val drawH = fgBmp.height * scale
+                val dst = RectF(
+                    cardRect.centerX() - drawW / 2f,
+                    cardRect.centerY() - drawH / 2f,
+                    cardRect.centerX() + drawW / 2f,
+                    cardRect.centerY() + drawH / 2f
+                )
+                canvas.drawBitmap(fgBmp, null, dst, imgPaint)
+                canvas.restore()
+
+                if (config.imageLayoutModeIndex != 1) {
+                    cardBorderPaint.alpha = (255 * alpha).toInt()
+                    canvas.drawRoundRect(cardRect, radius, radius, cardBorderPaint)
+
+                    // Top pill label
+                    val pillW = width * 0.24f
+                    val pillH = height * 0.032f
+                    val pillRect = RectF(
+                        cardRect.right - pillW - width * 0.03f,
+                        cardRect.top + height * 0.015f,
+                        cardRect.right - width * 0.03f,
+                        cardRect.top + height * 0.015f + pillH
+                    )
+                    badgeBgPaint.color = Color.argb((220 * alpha).toInt(), 20, 24, 36)
+                    canvas.drawRoundRect(pillRect, pillH * 0.5f, pillH * 0.5f, badgeBgPaint)
+
+                    val tagPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                        color = Color.WHITE
+                        alpha = (255 * alpha).toInt()
+                        textSize = pillH * 0.56f
+                        textAlign = Paint.Align.CENTER
+                        typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+                    }
+                    val baseY = pillRect.centerY() - (tagPaint.descent() + tagPaint.ascent()) / 2f
+                    canvas.drawText("📌 توضيح", pillRect.centerX(), baseY, tagPaint)
                 }
             }
+        }
+
+        private fun drawAnimatedCaptions(canvas: Canvas, timeMs: Long) {
+            val activeSeg = config.captions.firstOrNull { timeMs in it.startMs..it.endMs } ?: return
+            val words = activeSeg.styledWords
+            if (words.isEmpty()) return
+
+            val segDuration = (activeSeg.endMs - activeSeg.startMs).coerceAtLeast(250L)
+            val progress = ((timeMs - activeSeg.startMs).toFloat() / segDuration.toFloat()).coerceIn(0f, 1f)
+            val activeWordIdx = (progress * words.size).toInt().coerceIn(0, words.lastIndex)
+
+            val popProgress = ((timeMs - activeSeg.startMs).toFloat() / 140f).coerceIn(0f, 1f)
+            val popScale = 0.88f + 0.12f * popProgress
+
+            val fontSize = width * 0.056f
+            captionTextPaint.textSize = fontSize
+
+            val spaceW = captionTextPaint.measureText(" ")
+            val wordWidths = words.map { captionTextPaint.measureText(it.word) }
+            val totalTextW = wordWidths.sum() + spaceW * (words.size - 1)
+
+            val boxPadX = width * 0.045f
+            val boxPadY = height * 0.018f
+            val boxW = (totalTextW + boxPadX * 2f).coerceAtMost(width * 0.92f)
+            val boxH = fontSize * 1.65f + boxPadY
+            val centerX = width * 0.5f
+            val centerY = height * 0.77f
 
             canvas.save()
-            canvas.scale(springScale, springScale, frameRect.centerX(), frameRect.centerY())
+            canvas.translate(centerX, centerY)
+            canvas.scale(popScale, popScale)
 
-            paint.style = Paint.Style.FILL
-            paint.color = Color.argb((195 * alphaFactor).toInt(), 0, 0, 0)
-            canvas.drawRoundRect(
-                RectF(frameRect.left + 8f, frameRect.top + 16f, frameRect.right + 8f, frameRect.bottom + 16f),
-                32f, 32f, paint
-            )
-
-            clipPath.reset()
-            clipPath.addRoundRect(frameRect, 30f, 30f, Path.Direction.CW)
-            canvas.save()
-            canvas.clipPath(clipPath)
-
-            if (!activeImg.blurredBackdrop.isRecycled) {
-                val bgAspect = activeImg.blurredBackdrop.width.toFloat() / activeImg.blurredBackdrop.height.toFloat().coerceAtLeast(1f)
-                val fillW: Float
-                val fillH: Float
-                if (frameRect.width() / frameRect.height() > bgAspect) {
-                    fillW = frameRect.width() * 1.15f
-                    fillH = fillW / bgAspect
+            val boxRect = RectF(-boxW / 2f, -boxH / 2f, boxW / 2f, boxH / 2f)
+            if (config.captionStyleIndex != 2) {
+                captionBoxPaint.color = if (config.captionStyleIndex == 1) {
+                    Color.argb(215, 10, 12, 20)
                 } else {
-                    fillH = frameRect.height() * 1.15f
-                    fillW = fillH * bgAspect
+                    Color.argb(195, 14, 18, 30)
                 }
-                val bgRect = RectF(
-                    frameRect.centerX() - fillW / 2f,
-                    frameRect.centerY() - fillH / 2f,
-                    frameRect.centerX() + fillW / 2f,
-                    frameRect.centerY() + fillH / 2f
-                )
-                imgPaint.alpha = (255 * alphaFactor).toInt()
-                canvas.drawBitmap(activeImg.blurredBackdrop, null, bgRect, imgPaint)
-            } else {
-                paint.style = Paint.Style.FILL
-                paint.color = Color.argb((240 * alphaFactor).toInt(), 15, 23, 42)
-                canvas.drawRect(frameRect, paint)
+                canvas.drawRoundRect(boxRect, boxH * 0.34f, boxH * 0.34f, captionBoxPaint)
             }
 
-            val pad = 16f
-            val availW = frameRect.width() - pad * 2f
-            val availH = frameRect.height() - pad * 2f
-            val drawW: Float
-            val drawH: Float
-            if (availW / availH > aspect) {
-                drawH = availH
-                drawW = drawH * aspect
-            } else {
-                drawW = availW
-                drawH = drawW / aspect
-            }
+            // Draw RTL Arabic words from right to left
+            var cursorRight = totalTextW / 2f
+            val textBaseline = -(captionTextPaint.descent() + captionTextPaint.ascent()) / 2f
 
-            val imgRect = RectF(
-                frameRect.centerX() - drawW / 2f,
-                frameRect.centerY() - drawH / 2f,
-                frameRect.centerX() + drawW / 2f,
-                frameRect.centerY() + drawH / 2f
-            )
+            for (i in words.indices) {
+                val sw = words[i]
+                val wWidth = wordWidths[i]
+                val wordLeft = cursorRight - wWidth
 
-            canvas.save()
-            canvas.scale(kenBurnsScale, kenBurnsScale, frameRect.centerX(), frameRect.centerY())
-            imgPaint.alpha = (255 * alphaFactor).toInt()
-            canvas.drawBitmap(activeImg.bitmap, null, imgRect, imgPaint)
-            canvas.restore()
-
-            canvas.restore()
-
-            strokePaint.color = Color.argb((245 * alphaFactor).toInt(), 0, 240, 255)
-            strokePaint.strokeWidth = 5f
-            canvas.drawRoundRect(frameRect, 30f, 30f, strokePaint)
-
-            val tagW = w * 0.22f
-            val tagH = h * 0.026f
-            val tagRect = RectF(
-                frameRect.right - tagW - 22f,
-                frameRect.top - tagH * 0.5f,
-                frameRect.right - 22f,
-                frameRect.top + tagH * 0.5f
-            )
-            paint.style = Paint.Style.FILL
-            paint.color = Color.argb((250 * alphaFactor).toInt(), 255, 42, 109)
-            canvas.drawRoundRect(tagRect, 16f, 16f, paint)
-
-            badgePaint.textSize = w * 0.026f
-            badgePaint.color = Color.argb((255 * alphaFactor).toInt(), 255, 255, 255)
-            canvas.drawText("📌 توضيح", tagRect.centerX(), tagRect.centerY() + badgePaint.textSize * 0.34f, badgePaint)
-
-            canvas.restore()
-        }
-
-        private fun drawProHookBanner(canvas: Canvas, timeMs: Long, p: Float) {
-            val w = width.toFloat()
-            val h = height.toFloat()
-            val fadeOut = if (p > 0.80f) (1f - (p - 0.80f) / 0.20f).coerceIn(0f, 1f) else 1f
-            val alpha = (255 * fadeOut).toInt()
-
-            when (config.hookType) {
-                HookType.THUNDER -> {
-                    if (timeMs < 140L) {
-                        paint.style = Paint.Style.FILL
-                        paint.color = Color.argb(75, 190, 248, 255)
-                        canvas.drawRect(0f, 0f, w, h, paint)
-                    }
-                    strokePaint.color = Color.argb(alpha, 0, 240, 255)
-                    strokePaint.strokeWidth = 7f
-                    val leftBolt = Path().apply {
-                        moveTo(w * 0.10f, 0f)
-                        lineTo(w * 0.04f, h * 0.09f)
-                        lineTo(w * 0.09f, h * 0.10f)
-                        lineTo(w * 0.03f, h * 0.18f)
-                    }
-                    val rightBolt = Path().apply {
-                        moveTo(w * 0.90f, 0f)
-                        lineTo(w * 0.96f, h * 0.09f)
-                        lineTo(w * 0.91f, h * 0.10f)
-                        lineTo(w * 0.97f, h * 0.18f)
-                    }
-                    canvas.drawPath(leftBolt, strokePaint)
-                    canvas.drawPath(rightBolt, strokePaint)
-                }
-                HookType.CLOUD, HookType.FIRE_SHOCKWAVE -> {
-                    val pulse = 0.82f + 0.18f * sin(p * 14.0).toFloat()
-                    strokePaint.color = Color.argb((235 * fadeOut * pulse).toInt(), 255, 180, 0)
-                    strokePaint.strokeWidth = 10f
-                    canvas.drawRoundRect(RectF(16f, 16f, w - 16f, h - 16f), 36f, 36f, strokePaint)
-                }
-                HookType.CYBER_GLITCH -> {
-                    paint.style = Paint.Style.FILL
-                    val offset = sin((p * 24f).toDouble()).toFloat() * 30f
-                    paint.color = Color.argb((190 * fadeOut).toInt(), 0, 240, 255)
-                    canvas.drawRect(0f, 0f, w * 0.65f + offset, 12f, paint)
-                    paint.color = Color.argb((190 * fadeOut).toInt(), 255, 42, 109)
-                    canvas.drawRect(w * 0.35f + offset, h - 12f, w, h, paint)
-                }
-                HookType.CINEMA_SCOPE -> {
-                    val barH = h * 0.042f
-                    paint.style = Paint.Style.FILL
-                    paint.color = Color.argb((235 * fadeOut).toInt(), 5, 8, 15)
-                    canvas.drawRect(0f, 0f, w, barH, paint)
-                    canvas.drawRect(0f, h - barH, w, h, paint)
-                }
-                HookType.NEON_HUD -> {
-                    val pulse = 0.80f + 0.20f * sin(p * 14.0).toFloat()
-                    strokePaint.color = Color.argb((240 * fadeOut * pulse).toInt(), 0, 240, 255)
-                    strokePaint.strokeWidth = 8f
-                    val c = 72f
-                    canvas.drawLine(28f, 28f, 28f + c, 28f, strokePaint)
-                    canvas.drawLine(28f, 28f, 28f, 28f + c, strokePaint)
-                    canvas.drawLine(w - 28f, 28f, w - 28f - c, 28f, strokePaint)
-                    canvas.drawLine(w - 28f, 28f, w - 28f, 28f + c, strokePaint)
-                    canvas.drawLine(28f, h - 28f, 28f + c, h - 28f, strokePaint)
-                    canvas.drawLine(28f, h - 28f, 28f, h - 28f - c, strokePaint)
-                    canvas.drawLine(w - 28f, h - 28f, w - 28f - c, h - 28f, strokePaint)
-                    canvas.drawLine(w - 28f, h - 28f, w - 28f, h - 28f - c, strokePaint)
-                }
-            }
-
-            val headline = config.hookHeadline.trim()
-            if (headline.isEmpty()) return
-
-            val scalePop = when {
-                p < 0.07f -> 0.72f + (p / 0.07f) * 0.33f
-                p < 0.12f -> 1.05f - ((p - 0.07f) / 0.05f) * 0.05f
-                else -> 1.0f
-            }
-
-            val maxBoxW = w * 0.90f
-            val hPad = 42f
-            val maxTextW = maxBoxW - hPad * 2f
-            val fontSize = w * 0.048f
-            wordPaint.textSize = fontSize
-
-            val lines = wrapHeadlineLines(headline, wordPaint, maxTextW, maxLines = 2)
-            val lineWidths = lines.map { line -> measureStyledLineWidth(line, fontSize) }
-            val widestLine = lineWidths.maxOrNull() ?: (w * 0.45f)
-
-            val boxW = (widestLine + hPad * 2f).coerceIn(w * 0.56f, maxBoxW)
-            val lineHeight = fontSize * 1.36f
-            val boxH = (lines.size * lineHeight) + 52f
-            val topY = h * 0.056f
-
-            val boxRect = RectF(
-                (w - boxW) / 2f,
-                topY,
-                (w + boxW) / 2f,
-                topY + boxH
-            )
-
-            canvas.save()
-            canvas.scale(scalePop, scalePop, boxRect.centerX(), boxRect.centerY())
-
-            paint.style = Paint.Style.FILL
-            paint.color = Color.argb((110 * fadeOut).toInt(), 255, 42, 109)
-            canvas.drawRoundRect(
-                RectF(boxRect.left - 6f, boxRect.top - 4f, boxRect.right + 6f, boxRect.bottom + 14f),
-                32f, 32f, paint
-            )
-
-            paint.shader = LinearGradient(
-                boxRect.left, boxRect.top, boxRect.right, boxRect.bottom,
-                Color.argb((246 * fadeOut).toInt(), 11, 17, 32),
-                Color.argb((246 * fadeOut).toInt(), 36, 14, 44),
-                Shader.TileMode.CLAMP
-            )
-            canvas.drawRoundRect(boxRect, 28f, 28f, paint)
-            paint.shader = null
-
-            clipPath.reset()
-            clipPath.addRoundRect(boxRect, 28f, 28f, Path.Direction.CW)
-            canvas.save()
-            canvas.clipPath(clipPath)
-            val sweepProgress = ((timeMs % 1400L) / 1400f)
-            val sweepX = boxRect.left - 120f + sweepProgress * (boxRect.width() + 240f)
-            paint.shader = LinearGradient(
-                sweepX - 90f, boxRect.top, sweepX + 90f, boxRect.bottom,
-                Color.TRANSPARENT,
-                Color.argb((55 * fadeOut).toInt(), 255, 255, 255),
-                Shader.TileMode.CLAMP
-            )
-            canvas.drawRect(boxRect, paint)
-            paint.shader = null
-            canvas.restore()
-
-            strokePaint.shader = LinearGradient(
-                boxRect.left, boxRect.top, boxRect.right, boxRect.bottom,
-                Color.argb(alpha, 255, 42, 109),
-                Color.argb(alpha, 0, 240, 255),
-                Shader.TileMode.CLAMP
-            )
-            strokePaint.strokeWidth = 4.5f
-            canvas.drawRoundRect(boxRect, 28f, 28f, strokePaint)
-            strokePaint.shader = null
-
-            val badgeText = config.hookType.badgeText
-            badgePaint.textSize = w * 0.029f
-            val badgeW = badgePaint.measureText(badgeText) + 44f
-            val badgeH = badgePaint.textSize * 1.65f
-            val badgeRect = RectF(
-                boxRect.centerX() - badgeW / 2f,
-                boxRect.top - badgeH * 0.56f,
-                boxRect.centerX() + badgeW / 2f,
-                boxRect.top + badgeH * 0.44f
-            )
-            paint.shader = LinearGradient(
-                badgeRect.left, badgeRect.top, badgeRect.right, badgeRect.bottom,
-                Color.argb(alpha, 255, 42, 109),
-                Color.argb(alpha, 255, 140, 0),
-                Shader.TileMode.CLAMP
-            )
-            canvas.drawRoundRect(badgeRect, 18f, 18f, paint)
-            paint.shader = null
-
-            badgePaint.color = Color.argb(alpha, 255, 255, 255)
-            canvas.drawText(
-                badgeText,
-                badgeRect.centerX(),
-                badgeRect.centerY() + badgePaint.textSize * 0.34f,
-                badgePaint
-            )
-
-            var currentY = boxRect.top + 36f + fontSize * 0.85f
-            for (i in lines.indices) {
-                val line = lines[i]
-                val lineW = lineWidths[i]
-                drawStyledArabicLineCentered(
-                    canvas = canvas,
-                    line = line,
-                    centerX = boxRect.centerX(),
-                    baselineY = currentY,
-                    totalWidth = lineW,
-                    fontSize = fontSize,
-                    alpha = alpha
-                )
-                currentY += lineHeight
-            }
-
-            canvas.restore()
-        }
-
-        private fun measureStyledLineWidth(line: String, fontSize: Float): Float {
-            val styled = SmartTextEngine.tokenizeAndHighlight(line, true)
-            if (styled.isEmpty()) return 0f
-            val spaceW = fontSize * 0.32f
-            wordPaint.textSize = fontSize
-            var sum = 0f
-            for (i in styled.indices) {
-                sum += wordPaint.measureText(styled[i].word)
-                if (i < styled.lastIndex) sum += spaceW
-            }
-            return sum
-        }
-
-        private fun drawStyledArabicLineCentered(
-            canvas: Canvas,
-            line: String,
-            centerX: Float,
-            baselineY: Float,
-            totalWidth: Float,
-            fontSize: Float,
-            alpha: Int
-        ) {
-            val styled = SmartTextEngine.tokenizeAndHighlight(line, true)
-            if (styled.isEmpty()) return
-            val spaceW = fontSize * 0.32f
-            wordPaint.textSize = fontSize
-            var cursorRightX = centerX + totalWidth / 2f
-            for (sw in styled) {
-                val baseColor = try {
+                val parsedColor = try {
                     Color.parseColor(sw.colorHex)
                 } catch (_: Exception) {
                     Color.WHITE
                 }
-                wordPaint.color = Color.argb(
-                    alpha,
-                    Color.red(baseColor),
-                    Color.green(baseColor),
-                    Color.blue(baseColor)
-                )
-                canvas.drawText(sw.word, cursorRightX, baselineY, wordPaint)
-                cursorRightX -= (wordPaint.measureText(sw.word) + spaceW)
-            }
-        }
 
-        private fun wrapHeadlineLines(text: String, paint: Paint, maxWidth: Float, maxLines: Int): List<String> {
-            val words = text.split(Regex("\\s+")).filter { it.isNotBlank() }
-            if (words.isEmpty()) return emptyList()
-
-            val lines = mutableListOf<String>()
-            var currentLine = StringBuilder()
-
-            for (word in words) {
-                val candidate = if (currentLine.isEmpty()) word else "$currentLine $word"
-                if (paint.measureText(candidate) <= maxWidth) {
-                    currentLine = StringBuilder(candidate)
+                if (config.captionStyleIndex == 0 && i == activeWordIdx) {
+                    activeWordPillPaint.color = if (parsedColor != Color.WHITE) {
+                        parsedColor
+                    } else {
+                        Color.parseColor("#FF2A6D")
+                    }
+                    val pillRect = RectF(
+                        wordLeft - 12f,
+                        -fontSize * 0.72f,
+                        cursorRight + 12f,
+                        fontSize * 0.62f
+                    )
+                    canvas.drawRoundRect(pillRect, 16f, 16f, activeWordPillPaint)
+                    captionTextPaint.color = Color.WHITE
                 } else {
-                    if (currentLine.isNotEmpty()) {
-                        lines.add(currentLine.toString())
-                        if (lines.size >= maxLines) break
-                    }
-                    currentLine = StringBuilder(word)
+                    captionTextPaint.color = parsedColor
                 }
+
+                captionTextPaint.setShadowLayer(8f, 0f, 3f, Color.BLACK)
+                canvas.drawText(sw.word, wordLeft, textBaseline, captionTextPaint)
+
+                cursorRight = wordLeft - spaceW
             }
-            if (lines.size < maxLines && currentLine.isNotEmpty()) {
-                lines.add(currentLine.toString())
-            }
-            return lines
+
+            canvas.restore()
         }
 
-        private fun drawTransitionEffect(canvas: Canvas, timeMs: Long) {
-            val w = width.toFloat()
-            val h = height.toFloat()
-
-            for (cutMs in config.transitionTimestampsMs) {
-                val diff = timeMs - cutMs
-                if (diff in 0L..250L) {
-                    val p = (diff / 250f).coerceIn(0f, 1f)
-                    val intensity = sin(p * PI).toFloat()
-
-                    when (config.transitionIndex) {
-                        0 -> {
-                            paint.style = Paint.Style.FILL
-                            paint.color = Color.argb((140 * intensity).toInt(), 255, 255, 255)
-                            canvas.drawRect(0f, 0f, w, h, paint)
-                        }
-                        1 -> {
-                            paint.style = Paint.Style.FILL
-                            paint.color = Color.argb((145 * intensity).toInt(), 0, 240, 255)
-                            canvas.drawRect(0f, h * 0.25f, w, h * 0.36f, paint)
-                            paint.color = Color.argb((145 * intensity).toInt(), 255, 42, 109)
-                            canvas.drawRect(0f, h * 0.62f, w, h * 0.74f, paint)
-                        }
-                        2 -> {
-                            paint.style = Paint.Style.FILL
-                            paint.color = Color.argb(230, 8, 11, 20)
-                            val wipeWidth = w * intensity * 0.52f
-                            canvas.drawRect(0f, 0f, wipeWidth, h, paint)
-                            canvas.drawRect(w - wipeWidth, 0f, w, h, paint)
-                        }
-                        3 -> {
-                            paint.style = Paint.Style.FILL
-                            paint.color = Color.argb((210 * intensity).toInt(), 0, 0, 0)
-                            canvas.drawRect(0f, 0f, w, h, paint)
-                        }
+        private fun drawTransitionFlash(canvas: Canvas, timeMs: Long) {
+            if (config.transitionIndex == 3) return
+            for (tMs in config.transitionTimestampsMs) {
+                val delta = timeMs - tMs
+                if (delta in 0L..140L) {
+                    val alpha = ((1f - delta / 140f) * 95f).toInt().coerceIn(0, 95)
+                    val flashColor = when (config.transitionIndex) {
+                        1 -> Color.argb(alpha, 0, 245, 212)
+                        2 -> Color.argb(alpha, 255, 214, 10)
+                        else -> Color.argb(alpha, 255, 255, 255)
                     }
+                    canvas.drawColor(flashColor)
                     break
                 }
             }
         }
 
-        private fun drawProActiveCaption(canvas: Canvas, timeMs: Long) {
-            val active = config.captions.firstOrNull { timeMs in it.startMs..it.endMs } ?: return
-            val words = active.styledWords
-            if (words.isEmpty()) return
+        fun release() {
+            pingPongBitmaps.forEach { if (!it.isRecycled) it.recycle() }
+        }
+    }
 
-            val w = width.toFloat()
-            val h = height.toFloat()
+    private class VocalStudioDspProcessor(
+        private val noiseReductionEnabled: Boolean,
+        private val cathedralReverbEnabled: Boolean,
+        private val sfxIndex: Int,
+        private val sfxTimestampsMs: List<Long>
+    ) : BaseAudioProcessor() {
 
-            val segDuration = (active.endMs - active.startMs).coerceAtLeast(250L)
-            val elapsed = (timeMs - active.startMs).coerceAtLeast(0L)
-            val segProgress = (elapsed.toFloat() / segDuration.toFloat()).coerceIn(0f, 0.999f)
-            val activeWordIndex = (segProgress * words.size).toInt().coerceIn(0, words.lastIndex)
+        private var sampleRate = 44100
+        private var channelCount = 1
+        private var processedSamples = 0L
 
-            val popScale = if (elapsed < 100L) (0.88f + (elapsed / 100f) * 0.12f) else 1.0f
-            val centerY = h * 0.865f
+        // Cascaded 2nd-order High-Pass Filter coefficients (cuts car/wind rumble < 155Hz)
+        private var b0 = 1.0
+        private var b1 = 0.0
+        private var b2 = 0.0
+        private var a1 = 0.0
+        private var a2 = 0.0
+        private val hpX1 = DoubleArray(8)
+        private val hpX2 = DoubleArray(8)
+        private val hpY1 = DoubleArray(8)
+        private val hpY2 = DoubleArray(8)
+        private val hp2X1 = DoubleArray(8)
+        private val hp2X2 = DoubleArray(8)
+        private val hp2Y1 = DoubleArray(8)
+        private val hp2Y2 = DoubleArray(8)
 
-            canvas.save()
-            canvas.scale(popScale, popScale, w / 2f, centerY)
+        // Adaptive noise gate & floor tracker
+        private var noiseFloorRms = 420.0
+        private var gateGain = 1.0
 
-            val baseSize = w * 0.056f
-            val activeSize = w * 0.064f
-            val spaceW = baseSize * 0.36f
+        // Cathedral reverb comb buffers
+        private var reverbDelay1 = FloatArray(1)
+        private var reverbDelay2 = FloatArray(1)
+        private var reverbDelay3 = FloatArray(1)
+        private var revIdx1 = 0
+        private var revIdx2 = 0
+        private var revIdx3 = 0
 
-            val widths = FloatArray(words.size)
-            var totalWordsWidth = 0f
-            for (i in words.indices) {
-                val isCurrentSpoken = (config.captionStyleIndex == 0 && i == activeWordIndex)
-                wordPaint.textSize = if (isCurrentSpoken || words[i].isHighlighted) activeSize else baseSize
-                widths[i] = wordPaint.measureText(words[i].word)
-                totalWordsWidth += widths[i]
-                if (i < words.lastIndex) totalWordsWidth += spaceW
-            }
+        override fun onConfigure(
+            inputAudioFormat: AudioProcessor.AudioFormat
+        ): AudioProcessor.AudioFormat {
+            sampleRate = inputAudioFormat.sampleRate.coerceAtLeast(8000)
+            channelCount = inputAudioFormat.channelCount.coerceAtLeast(1)
+            computeHighPassCoeffs(155.0, sampleRate.toDouble())
 
-            val maxAllowedW = w * 0.88f
-            val widthScale = if (totalWordsWidth > maxAllowedW) (maxAllowedW / totalWordsWidth) else 1.0f
-            val finalTotalW = totalWordsWidth * widthScale
+            reverbDelay1 = FloatArray((sampleRate * 0.067).toInt().coerceAtLeast(64))
+            reverbDelay2 = FloatArray((sampleRate * 0.097).toInt().coerceAtLeast(64))
+            reverbDelay3 = FloatArray((sampleRate * 0.137).toInt().coerceAtLeast(64))
+            revIdx1 = 0
+            revIdx2 = 0
+            revIdx3 = 0
 
-            val bgRect = RectF(
-                (w - finalTotalW) / 2f - 32f,
-                centerY - (activeSize * widthScale) * 0.92f,
-                (w + finalTotalW) / 2f + 32f,
-                centerY + (activeSize * widthScale) * 0.68f
-            )
+            return inputAudioFormat
+        }
 
-            if (config.captionStyleIndex == 1) {
-                paint.style = Paint.Style.FILL
-                paint.color = Color.argb(232, 8, 12, 24)
-                canvas.drawRoundRect(bgRect, 24f, 24f, paint)
-                strokePaint.color = Color.argb(220, 0, 240, 255)
-                strokePaint.strokeWidth = 3.5f
-                canvas.drawRoundRect(bgRect, 24f, 24f, strokePaint)
-            } else if (config.captionStyleIndex == 0) {
-                paint.style = Paint.Style.FILL
-                paint.color = Color.argb(155, 6, 9, 18)
-                canvas.drawRoundRect(bgRect, 26f, 26f, paint)
-            }
+        private fun computeHighPassCoeffs(cutoffHz: Double, fs: Double) {
+            val w0 = 2.0 * PI * cutoffHz / fs
+            val cosW0 = cos(w0)
+            val sinW0 = sin(w0)
+            val alpha = sinW0 / (2.0 * 0.7071)
+            val a0 = 1.0 + alpha
+            b0 = ((1.0 + cosW0) / 2.0) / a0
+            b1 = (-(1.0 + cosW0)) / a0
+            b2 = ((1.0 + cosW0) / 2.0) / a0
+            a1 = (-2.0 * cosW0) / a0
+            a2 = (1.0 - alpha) / a0
+        }
 
-            var cursorRightX = (w + finalTotalW) / 2f
-            val baselineY = centerY + (baseSize * widthScale) * 0.25f
+        override fun queueInput(inputBuffer: ByteBuffer) {
+            val remaining = inputBuffer.remaining()
+            if (remaining <= 0) return
 
-            for (i in words.indices) {
-                val sw = words[i]
-                val isCurrentSpoken = (config.captionStyleIndex == 0 && i == activeWordIndex)
-                val wordW = widths[i] * widthScale
+            val outBuffer = replaceOutputBuffer(remaining)
+            inputBuffer.order(ByteOrder.LITTLE_ENDIAN)
+            outBuffer.order(ByteOrder.LITTLE_ENDIAN)
 
-                if (isCurrentSpoken) {
-                    val wordPill = RectF(
-                        cursorRightX - wordW - 14f,
-                        centerY - (activeSize * widthScale) * 0.78f,
-                        cursorRightX + 14f,
-                        centerY + (activeSize * widthScale) * 0.52f
-                    )
-                    paint.style = Paint.Style.FILL
-                    paint.color = Color.argb(245, 255, 42, 109)
-                    canvas.drawRoundRect(wordPill, 18f, 18f, paint)
+            val totalShorts = remaining / 2
+            val frames = totalShorts / channelCount
+
+            for (f in 0 until frames) {
+                val frameStartPos = inputBuffer.position()
+                var frameEnergySum = 0.0
+                val filteredFrame = DoubleArray(channelCount)
+
+                for (ch in 0 until channelCount) {
+                    val rawSample = inputBuffer.short.toDouble()
+                    var s = rawSample
+
+                    if (noiseReductionEnabled) {
+                        val c = ch.coerceAtMost(7)
+                        // Stage 1 High-Pass (removes car engine rumble)
+                        val y1 = b0 * s + b1 * hpX1[c] + b2 * hpX2[c] - a1 * hpY1[c] - a2 * hpY2[c]
+                        hpX2[c] = hpX1[c]
+                        hpX1[c] = s
+                        hpY2[c] = hpY1[c]
+                        hpY1[c] = y1
+
+                        // Stage 2 High-Pass (24dB/oct steepness)
+                        val y2 = b0 * y1 + b1 * hp2X1[c] + b2 * hp2X2[c] - a1 * hp2Y1[c] - a2 * hp2Y2[c]
+                        hp2X2[c] = hp2X1[c]
+                        hp2X1[c] = y1
+                        hp2Y2[c] = hp2Y1[c]
+                        hp2Y1[c] = y2
+                        s = y2
+                    }
+
+                    filteredFrame[ch] = s
+                    frameEnergySum += abs(s)
                 }
 
-                wordPaint.textSize = (if (isCurrentSpoken || sw.isHighlighted) activeSize else baseSize) * widthScale
-                wordPaint.setShadowLayer(8f, 0f, 4f, Color.BLACK)
-                wordPaint.color = if (isCurrentSpoken) {
-                    Color.WHITE
+                val avgLevel = frameEnergySum / channelCount
+
+                if (noiseReductionEnabled) {
+                    // Track stationary car/wind noise floor slowly
+                    if (avgLevel < noiseFloorRms * 1.45) {
+                        noiseFloorRms = noiseFloorRms * 0.996 + avgLevel * 0.004
+                    } else {
+                        noiseFloorRms = noiseFloorRms * 0.9997 + avgLevel * 0.0003
+                    }
+
+                    val threshold = max(noiseFloorRms * 1.65, 580.0)
+                    val targetGain = if (avgLevel >= threshold) {
+                        1.18 // Slight vocal presence boost during speech
+                    } else {
+                        0.12 // Attenuate background car noise by ~88% during pauses
+                    }
+
+                    val coeff = if (targetGain > gateGain) 0.035 else 0.0035
+                    gateGain += (targetGain - gateGain) * coeff
                 } else {
-                    try {
-                        Color.parseColor(sw.colorHex)
-                    } catch (_: Exception) {
-                        Color.WHITE
+                    gateGain = 1.0
+                }
+
+                val currentMs = (processedSamples * 1000L) / sampleRate
+                val sfxVal = synthesizeSfxSample(currentMs)
+
+                for (ch in 0 until channelCount) {
+                    var outSample = filteredFrame[ch] * gateGain
+
+                    if (cathedralReverbEnabled) {
+                        val d1 = reverbDelay1[revIdx1].toDouble()
+                        val d2 = reverbDelay2[revIdx2].toDouble()
+                        val d3 = reverbDelay3[revIdx3].toDouble()
+                        val wet = (d1 + d2 + d3) * 0.33
+
+                        reverbDelay1[revIdx1] = (outSample + d1 * 0.48).toFloat()
+                        reverbDelay2[revIdx2] = (outSample + d2 * 0.44).toFloat()
+                        reverbDelay3[revIdx3] = (outSample + d3 * 0.40).toFloat()
+
+                        if (ch == channelCount - 1) {
+                            revIdx1 = (revIdx1 + 1) % reverbDelay1.size
+                            revIdx2 = (revIdx2 + 1) % reverbDelay2.size
+                            revIdx3 = (revIdx3 + 1) % reverbDelay3.size
+                        }
+                        outSample = outSample * 0.85 + wet * 0.32
+                    }
+
+                    outSample += sfxVal
+
+                    // Soft limiter to prevent clipping
+                    val limited = tanh(outSample / 32768.0) * 32000.0
+                    outBuffer.putShort(limited.toInt().coerceIn(-32768, 32767).toShort())
+                }
+
+                processedSamples++
+                if (inputBuffer.position() - frameStartPos < channelCount * 2) {
+                    break
+                }
+            }
+
+            outBuffer.flip()
+        }
+
+        private fun synthesizeSfxSample(currentMs: Long): Double {
+            if (sfxIndex >= 4 || sfxTimestampsMs.isEmpty()) return 0.0
+            for (tMs in sfxTimestampsMs) {
+                val deltaMs = currentMs - tMs
+                if (deltaMs in 0L..240L) {
+                    val tSec = deltaMs / 1000.0
+                    val env = exp(-tSec * 14.0) * 6500.0
+                    return when (sfxIndex) {
+                        1 -> sin(2.0 * PI * (120.0 - tSec * 320.0) * tSec) * env * 1.4
+                        2 -> sin(2.0 * PI * (950.0 + sin(tSec * 180.0) * 420.0) * tSec) * env
+                        3 -> sin(2.0 * PI * (680.0 + tSec * 1400.0) * tSec) * env * 0.85
+                        else -> sin(2.0 * PI * (240.0 + tSec * 900.0) * tSec) * env
                     }
                 }
-                canvas.drawText(sw.word, cursorRightX, baselineY, wordPaint)
-                wordPaint.clearShadowLayer()
-
-                cursorRightX -= (wordW + spaceW * widthScale)
             }
+            return 0.0
+        }
 
-            canvas.restore()
+        override fun onReset() {
+            processedSamples = 0L
+            gateGain = 1.0
+            noiseFloorRms = 420.0
+            hpX1.fill(0.0)
+            hpX2.fill(0.0)
+            hpY1.fill(0.0)
+            hpY2.fill(0.0)
+            hp2X1.fill(0.0)
+            hp2X2.fill(0.0)
+            hp2Y1.fill(0.0)
+            hp2Y2.fill(0.0)
         }
     }
 }
