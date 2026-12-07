@@ -165,7 +165,7 @@ object VideoAutoTranscriber {
                             RecognizerIntent.EXTRA_AUDIO_SOURCE_ENCODING,
                             AudioFormat.ENCODING_PCM_16BIT
                         )
-                        putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_SAMPLE_RATE, 16000)
+                        putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_SAMPLING_RATE, 16000)
                     }
                 }
 
