@@ -11,8 +11,8 @@ android {
         applicationId "com.automontage.pro"
         minSdk 26
         targetSdk 34
-        versionCode 5
-        versionName "3.2.0-PRO-STUDIO"
+        versionCode 6
+        versionName "4.0.0-PRO-STUDIO"
     }
 
     buildTypes {
@@ -41,7 +41,6 @@ dependencies {
     implementation 'androidx.cardview:cardview:1.0.0'
     implementation 'org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1'
 
-    // Google AndroidX Media3 Video Transformer & Effects Engine
     implementation 'androidx.media3:media3-transformer:1.4.1'
     implementation 'androidx.media3:media3-effect:1.4.1'
     implementation 'androidx.media3:media3-common:1.4.1'

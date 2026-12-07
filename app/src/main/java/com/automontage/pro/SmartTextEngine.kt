@@ -11,7 +11,8 @@ object SmartTextEngine {
         "ناري", "نارية", "أسطوري", "اسطوري", "رسمياً", "رسميا", "عاجل",
         "ممنوع", "غلط", "صح", "تدمير", "انفجار", "رهيب", "خرافي",
         "تحدي", "بطل", "فوز", "خسارة", "أخيراً", "اخيرا", "بدون",
-        "الأهلي", "الزمالك", "بيراميدز", "احتفال", "تيشيرت", "الكونفدرالية",
+        "الأهلي", "الاهلي", "الزمالك", "بيراميدز", "احتفال", "تيشيرت",
+        "الكونفدرالية", "كونفدرالية", "العالم", "كأس", "كاس", "جول",
         "القرآن", "قرآن", "الله", "سبحان", "الحمد", "تلاوة", "خاشعة"
     )
 
@@ -23,7 +24,7 @@ object SmartTextEngine {
         if (rawWords.isEmpty()) return emptyList()
 
         if (!highlightEnabled) {
-            return rawWords.map { StyledWord(it, "#FFD60A", false) }
+            return rawWords.map { StyledWord(it, "#FFFFFF", false) }
         }
 
         var anyHighlighted = false
@@ -36,7 +37,7 @@ object SmartTextEngine {
                 }
                 powerWords.contains(stripped) || powerWords.any { stripped.startsWith("ال$it") } -> {
                     anyHighlighted = true
-                    StyledWord(token, "#FF2A6D", true)
+                    StyledWord(token, "#FFD60A", true)
                 }
                 else -> {
                     StyledWord(token, "#FFFFFF", false)
@@ -46,7 +47,7 @@ object SmartTextEngine {
 
         if (!anyHighlighted && styled.size >= 2) {
             val bestIdx = styled.indices.maxByOrNull { styled[it].word.length } ?: 0
-            styled[bestIdx] = styled[bestIdx].copy(colorHex = "#FFD60A", isHighlighted = true)
+            styled[bestIdx] = styled[bestIdx].copy(colorHex = "#00F0FF", isHighlighted = true)
         }
 
         return styled

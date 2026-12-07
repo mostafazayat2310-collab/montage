@@ -12,7 +12,6 @@
         android:orientation="vertical"
         android:padding="16dp">
 
-        <!-- Studio Header -->
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
@@ -35,7 +34,7 @@
                 <TextView
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:text="AUTO MONTAGE PRO AI"
+                    android:text="AUTO MONTAGE PRO AI 4.0"
                     android:textColor="@color/accent_cyan"
                     android:textSize="19sp"
                     android:textStyle="bold" />
@@ -43,13 +42,12 @@
                 <TextView
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:text="كابشن تلقائي • عزل النويز • ريفرب الكنيسة • هوك احترافي"
+                    android:text="تصدير 1080p • كابشن كاريوكي متحرك • هوك وبيرول احترافي"
                     android:textColor="@color/text_secondary"
                     android:textSize="11sp" />
             </LinearLayout>
         </LinearLayout>
 
-        <!-- Step 1: Video Picker & Auto Jump-Cut Silence Removal Card -->
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
@@ -103,7 +101,7 @@
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
                         android:layout_marginTop="4dp"
-                        android:text="اضغط لاختيار فيديو وتحليل الصوت وتفريغ الكلام تلقائياً"
+                        android:text="اضغط لاختيار فيديو وتفريغ كل الجمل تلقائياً"
                         android:textColor="@color/text_secondary"
                         android:textSize="11sp" />
 
@@ -120,7 +118,6 @@
                 </LinearLayout>
             </LinearLayout>
 
-            <!-- Auto Jump-Cut Silence Removal Toggle Box -->
             <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
@@ -162,7 +159,6 @@
             </LinearLayout>
         </LinearLayout>
 
-        <!-- Step 2: Audio Studio (Noise Reduction + Cathedral Reverb for Quran & Anasheed) -->
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
@@ -197,7 +193,6 @@
                     android:textStyle="bold" />
             </LinearLayout>
 
-            <!-- Noise Reduction Toggle -->
             <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
@@ -237,7 +232,6 @@
                     android:checked="true" />
             </LinearLayout>
 
-            <!-- Cathedral Reverb Toggle for Quran & Anasheed -->
             <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
@@ -278,7 +272,6 @@
             </LinearLayout>
         </LinearLayout>
 
-        <!-- Step 3: 6 Visual Hooks + AI Hook Idea Suggester -->
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
@@ -302,7 +295,7 @@
                     <TextView
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
-                        android:text="٣. الهوك الافتتاحي أعلى الشاشة (بدون تغطية الوجه)"
+                        android:text="٣. الهوك الاحترافي أعلى الشاشة (Viral Hook Card)"
                         android:textColor="@color/accent_gold"
                         android:textSize="14sp"
                         android:textStyle="bold" />
@@ -311,7 +304,7 @@
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
                         android:layout_marginTop="2dp"
-                        android:text="بطاقة احترافية متعددة السطور في أعلى الشاشة في أول ٣ ثوانٍ"
+                        android:text="بادج علوي + عنوان ملوّن بلمعة متحركة أعلى الرأس بعيداً عن الوجه"
                         android:textColor="@color/text_secondary"
                         android:textSize="11sp" />
                 </LinearLayout>
@@ -347,7 +340,6 @@
                 android:nestedScrollingEnabled="false" />
         </LinearLayout>
 
-        <!-- Step 4: Explanatory Overlay Images -->
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
@@ -371,7 +363,7 @@
                     <TextView
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
-                        android:text="٤. صور الشرح والتوضيح الاحترافية"
+                        android:text="٤. صور الشرح واللقطات التوضيحية (Pro B-Roll)"
                         android:textColor="@color/accent_purple"
                         android:textSize="14sp"
                         android:textStyle="bold" />
@@ -380,7 +372,7 @@
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
                         android:layout_marginTop="2dp"
-                        android:text="تظهر بوضوح كبير وحركة زوم ناعمة بدون تغطية الوجه"
+                        android:text="خلفية ضبابية ذكية بدون حواف سوداء + زوم ناعم وواضح تماماً"
                         android:textColor="@color/text_secondary"
                         android:textSize="11sp" />
                 </LinearLayout>
@@ -400,7 +392,7 @@
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="10dp"
-                android:text="وضعية عرض صور الشرح داخل الفيديو:"
+                android:text="وضعية عرض صور الشرح:"
                 android:textColor="@color/text_primary"
                 android:textSize="12sp"
                 android:textStyle="bold" />
@@ -432,7 +424,6 @@
                 android:nestedScrollingEnabled="false" />
         </LinearLayout>
 
-        <!-- Step 5: Voice-Synced Auto Captions + Automatic Video Audio Transcription -->
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
@@ -451,7 +442,7 @@
                     android:layout_width="0dp"
                     android:layout_height="wrap_content"
                     android:layout_weight="1"
-                    android:text="٥. الكابشن التلقائي من صوت الفيديو"
+                    android:text="٥. الكابشن التلقائي الكامل (CapCut Pro Style)"
                     android:textColor="@color/accent_green"
                     android:textSize="14sp"
                     android:textStyle="bold" />
@@ -462,6 +453,23 @@
                     android:layout_height="wrap_content"
                     android:checked="true" />
             </LinearLayout>
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:text="تصميم الكابشن أسفل الشاشة (بعيداً عن الفم والوجه):"
+                android:textColor="@color/text_primary"
+                android:textSize="12sp"
+                android:textStyle="bold" />
+
+            <Spinner
+                android:id="@+id/spinnerCaptionStyle"
+                android:layout_width="match_parent"
+                android:layout_height="44dp"
+                android:layout_marginTop="4dp"
+                android:background="@drawable/bg_hook_normal"
+                android:paddingHorizontal="10dp" />
 
             <LinearLayout
                 android:layout_width="match_parent"
@@ -476,7 +484,7 @@
                     android:layout_width="0dp"
                     android:layout_height="wrap_content"
                     android:layout_weight="1"
-                    android:text="🎨 تلوين الأرقام والكلمات القوية تلقائياً بالنيون"
+                    android:text="🎨 تلوين الأرقام والكلمات القوية تلقائياً"
                     android:textColor="@color/accent_cyan"
                     android:textSize="12sp"
                     android:textStyle="bold" />
@@ -493,7 +501,7 @@
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="6dp"
-                android:text="يتم استخراج كلام الفيديو تلقائياً فور اختيار الفيديو ومزامنته مع الصوت"
+                android:text="يتم تقسيم صوت الفيديو لمقاطع وتفريغ الكلام بالكامل تلقائياً"
                 android:textColor="@color/text_secondary"
                 android:textSize="11sp" />
 
@@ -510,7 +518,7 @@
                     android:layout_marginEnd="4dp"
                     android:layout_weight="1"
                     android:backgroundTint="#132A2E"
-                    android:text="🤖 تفريغ الفيديو"
+                    android:text="🤖 تفريغ الكل"
                     android:textColor="@color/accent_green"
                     android:textSize="11sp"
                     android:textStyle="bold" />
@@ -543,11 +551,11 @@
             <EditText
                 android:id="@+id/etCaptionScript"
                 android:layout_width="match_parent"
-                android:layout_height="96dp"
+                android:layout_height="112dp"
                 android:layout_marginTop="8dp"
                 android:background="@drawable/bg_hook_normal"
                 android:gravity="top|start"
-                android:hint="سيظهر هنا كلام الفيديو تلقائياً بعد اختياره، ويمكنك تعديله أو لصق السكريبت..."
+                android:hint="سيظهر هنا نص الفيديو بالكامل تلقائياً، أو يمكنك لصق السكريبت هنا وسيُقسم على الكلام تلقائياً..."
                 android:inputType="textMultiLine"
                 android:padding="10dp"
                 android:textColor="@color/text_primary"
@@ -555,7 +563,6 @@
                 android:textSize="12sp" />
         </LinearLayout>
 
-        <!-- Step 6: Zoom In/Out, Visual Transitions & Sound Effects -->
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
@@ -643,7 +650,6 @@
             </LinearLayout>
         </LinearLayout>
 
-        <!-- Step 7: Export / Render Button -->
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
@@ -669,7 +675,7 @@
                 android:layout_height="wrap_content"
                 android:layout_marginTop="6dp"
                 android:gravity="center"
-                android:text="جاهز لتصدير الفيديو النهائي بجودة عالية في الاستوديو"
+                android:text="جاهز لتصدير الفيديو النهائي بجودة 1080p Full HD في الاستوديو"
                 android:textColor="@color/text_secondary"
                 android:textSize="12sp" />
 
@@ -679,7 +685,7 @@
                 android:layout_height="52dp"
                 android:layout_marginTop="10dp"
                 android:background="@drawable/bg_render_btn"
-                android:text="🚀 ابدأ المونتاج الذكي وتصدير الفيديو"
+                android:text="🚀 ابدأ المونتاج الذكي وتصدير الفيديو 1080p"
                 android:textColor="#FFFFFF"
                 android:textSize="15sp"
                 android:textStyle="bold"

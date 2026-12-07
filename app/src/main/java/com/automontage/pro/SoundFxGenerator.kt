@@ -29,7 +29,7 @@ object SoundFxGenerator {
     fun getHookSfxType(hookType: HookType): Int {
         return when (hookType) {
             HookType.THUNDER -> 10
-            HookType.CLOUD -> 0
+            HookType.CLOUD -> 1
             HookType.FIRE_SHOCKWAVE -> 1
             HookType.CYBER_GLITCH -> 2
             HookType.CINEMA_SCOPE -> 0

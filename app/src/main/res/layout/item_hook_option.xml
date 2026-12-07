@@ -33,7 +33,7 @@
         android:layout_height="wrap_content"
         android:layout_marginTop="2dp"
         android:gravity="center"
-        android:text="صاعقة + وميض"
+        android:text="بادج عاجل + لمعة"
         android:textColor="@color/text_secondary"
         android:textSize="10sp" />
 

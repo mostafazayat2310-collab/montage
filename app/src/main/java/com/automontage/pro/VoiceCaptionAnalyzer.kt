@@ -4,6 +4,7 @@ import android.content.Context
 import android.media.MediaCodec
 import android.media.MediaExtractor
 import android.media.MediaFormat
+import android.media.MediaMetadataRetriever
 import android.net.Uri
 import java.nio.ByteOrder
 import kotlin.math.sqrt
@@ -21,7 +22,23 @@ object VoiceCaptionAnalyzer {
         var durationMs = 10_000L
         var width = 1080
         var height = 1920
+        var rotation = 0
         val speechIntervals = mutableListOf<Pair<Long, Long>>()
+
+        try {
+            val mmr = MediaMetadataRetriever()
+            mmr.setDataSource(context, videoUri)
+            val wStr = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)
+            val hStr = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)
+            val rotStr = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)
+            val durStr = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
+            if (!wStr.isNullOrBlank()) width = wStr.toIntOrNull() ?: width
+            if (!hStr.isNullOrBlank()) height = hStr.toIntOrNull() ?: height
+            if (!rotStr.isNullOrBlank()) rotation = rotStr.toIntOrNull() ?: 0
+            if (!durStr.isNullOrBlank()) durationMs = durStr.toLongOrNull() ?: durationMs
+            mmr.release()
+        } catch (_: Exception) {
+        }
 
         val extractor = MediaExtractor()
         try {
@@ -32,14 +49,17 @@ object VoiceCaptionAnalyzer {
                 val format = extractor.getTrackFormat(i)
                 val mime = format.getString(MediaFormat.KEY_MIME) ?: ""
                 if (mime.startsWith("video/")) {
-                    if (format.containsKey(MediaFormat.KEY_DURATION)) {
+                    if (durationMs <= 0 && format.containsKey(MediaFormat.KEY_DURATION)) {
                         durationMs = format.getLong(MediaFormat.KEY_DURATION) / 1000L
                     }
-                    if (format.containsKey(MediaFormat.KEY_WIDTH)) {
+                    if (width <= 0 && format.containsKey(MediaFormat.KEY_WIDTH)) {
                         width = format.getInteger(MediaFormat.KEY_WIDTH)
                     }
-                    if (format.containsKey(MediaFormat.KEY_HEIGHT)) {
+                    if (height <= 0 && format.containsKey(MediaFormat.KEY_HEIGHT)) {
                         height = format.getInteger(MediaFormat.KEY_HEIGHT)
+                    }
+                    if (rotation == 0 && format.containsKey(MediaFormat.KEY_ROTATION)) {
+                        rotation = format.getInteger(MediaFormat.KEY_ROTATION)
                     }
                 } else if (mime.startsWith("audio/") && audioTrackIndex == -1) {
                     audioTrackIndex = i
@@ -137,6 +157,9 @@ object VoiceCaptionAnalyzer {
             }
         }
 
+        val orientedWidth = if (rotation == 90 || rotation == 270) height else width
+        val orientedHeight = if (rotation == 90 || rotation == 270) width else height
+
         if (speechIntervals.isEmpty()) {
             val step = (durationMs / 4).coerceAtLeast(1500L)
             var cur = 200L
@@ -149,8 +172,8 @@ object VoiceCaptionAnalyzer {
 
         return VideoAnalysisResult(
             durationMs = durationMs.coerceAtLeast(2000L),
-            width = width.coerceAtLeast(360),
-            height = height.coerceAtLeast(640),
+            width = orientedWidth.coerceAtLeast(360),
+            height = orientedHeight.coerceAtLeast(640),
             speechIntervalsMs = speechIntervals
         )
     }
@@ -235,18 +258,18 @@ object VoiceCaptionAnalyzer {
         val words = clean.split(Regex("\\s+")).filter { it.isNotBlank() }
         if (words.isEmpty()) return emptyList()
 
-        val chunks = mutableListOf<String>()
+        val chunks = mutableListOf<List<String>>()
         var idx = 0
         while (idx < words.size) {
             val endIdx = (idx + 3).coerceAtMost(words.size)
-            chunks.add(words.subList(idx, endIdx).joinToString(" "))
+            chunks.add(words.subList(idx, endIdx))
             idx = endIdx
         }
 
         val activeStart: Long
         val activeEnd: Long
         if (autoJumpCutEnabled && jumpCutClips.isNotEmpty()) {
-            activeStart = 100L
+            activeStart = 120L
             activeEnd = jumpCutClips.last().outputEndMs.coerceAtLeast(1000L)
         } else {
             activeStart = speechIntervalsMs.firstOrNull()?.first ?: 200L
@@ -254,15 +277,19 @@ object VoiceCaptionAnalyzer {
                 .coerceAtLeast(activeStart + 1000L)
         }
 
-        val totalSpan = (activeEnd - activeStart).coerceAtLeast(1000L)
-        val perChunkMs = totalSpan / chunks.size
+        val totalSpan = (activeEnd - activeStart).coerceAtLeast(800L)
+        val rawPerChunkMs = totalSpan / chunks.size
 
         val result = mutableListOf<CaptionSegment>()
         for (i in chunks.indices) {
-            val s = activeStart + i * perChunkMs
-            val e = if (i == chunks.lastIndex) activeEnd else (s + perChunkMs - 50L)
-            val styled = SmartTextEngine.tokenizeAndHighlight(chunks[i], smartHighlightEnabled)
-            result.add(CaptionSegment(s, e.coerceAtLeast(s + 200L), chunks[i], styled))
+            val phraseWords = chunks[i]
+            val phraseText = phraseWords.joinToString(" ")
+            val s = activeStart + i * rawPerChunkMs
+            val naturalMaxDuration = (phraseWords.size * 580L).coerceIn(1100L, 2800L)
+            val idealDuration = minOf(rawPerChunkMs - 40L, naturalMaxDuration).coerceAtLeast(350L)
+            val e = (s + idealDuration).coerceAtMost(activeEnd)
+            val styled = SmartTextEngine.tokenizeAndHighlight(phraseText, smartHighlightEnabled)
+            result.add(CaptionSegment(s, e.coerceAtLeast(s + 250L), phraseText, styled))
         }
         return result
     }

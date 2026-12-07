@@ -3,13 +3,19 @@ package com.automontage.pro
 import android.graphics.Bitmap
 import android.net.Uri
 
-enum class HookType(val id: Int, val emoji: String, val titleAr: String, val subtitleAr: String) {
-    THUNDER(0, "⚡", "هوك الرعد والبرق", "صواعق + وميض خاطف"),
-    CLOUD(1, "☁️", "هوك السحابة والضباب", "انقشاع سحب علوي"),
-    FIRE_SHOCKWAVE(2, "🔥", "هوك الموجة النارية", "توهج ذهبي خلف العنوان"),
-    CYBER_GLITCH(3, "👾", "هوك الجليتش الرقمي", "إطارات نيون رقمية"),
-    CINEMA_SCOPE(4, "🎬", "هوك الزوم السينمائي", "كادر سينمائي احترافي"),
-    NEON_HUD(5, "💠", "هوك إطار النيون", "زوايا متوهجة + نبض")
+enum class HookType(
+    val id: Int,
+    val emoji: String,
+    val badgeText: String,
+    val titleAr: String,
+    val subtitleAr: String
+) {
+    THUNDER(0, "⚡", "⚡ مفاجأة مدوية", "هوك الرعد والبرق", "بادج عاجل + صواعق علوية"),
+    CLOUD(1, "🔥", "🔥 خبر عاجل", "هوك النبض الناري", "إطار ذهبي متوهج + لمعة"),
+    FIRE_SHOCKWAVE(2, "🚨", "🚨 حقيقة صادمة", "هوك التحذير الأحمر", "تدرج قرمزي + وميض ساطع"),
+    CYBER_GLITCH(3, "👾", "👾 تحليل حصري", "هوك الجليتش الرقمي", "خطوط نيون + نبض رقمي"),
+    CINEMA_SCOPE(4, "🎬", "🎬 القصة الكاملة", "هوك السينما الفاخر", "كادر سينمائي + ذهب ملكي"),
+    NEON_HUD(5, "🕌", "🕌 تلاوة وإنشاد", "هوك النور الهادئ", "زوايا مضيئة + هدوء بصري")
 }
 
 data class StyledWord(
@@ -41,6 +47,7 @@ data class OverlayImageItem(
 
 data class PreparedOverlayImage(
     val bitmap: Bitmap,
+    val blurredBackdrop: Bitmap,
     val startMs: Long,
     val endMs: Long
 )
@@ -53,12 +60,13 @@ data class MontageConfig(
     val noiseReductionEnabled: Boolean,
     val cathedralReverbEnabled: Boolean,
     val captionsEnabled: Boolean,
+    val captionStyleIndex: Int,
     val smartHighlightEnabled: Boolean,
     val captions: List<CaptionSegment>,
-    val zoomModeIndex: Int,           // 0: Auto Zoom In/Out, 1: Zoom In, 2: Zoom Out, 3: None
-    val transitionIndex: Int,         // 0: Flash Zoom Punch, 1: Glitch Cut, 2: Cinema Wipe, 3: Smooth Fade
-    val sfxIndex: Int,                // 0: Whoosh, 1: Bass Impact, 2: Glitch Zap, 3: Pop Chime, 4: Mute
+    val zoomModeIndex: Int,
+    val transitionIndex: Int,
+    val sfxIndex: Int,
     val transitionTimestampsMs: List<Long>,
-    val imageLayoutModeIndex: Int,    // 0: Top Showcase Card, 1: Full-Screen B-Roll, 2: Floating Corner Card
+    val imageLayoutModeIndex: Int,
     val overlayImages: List<PreparedOverlayImage>
 )

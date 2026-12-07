@@ -58,7 +58,6 @@ async function downloadAssets(assets) {
             }
           }
         } catch {
-          // Try next URL
         }
       }
 

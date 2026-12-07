@@ -76,7 +76,7 @@
                 android:background="#080B14"
                 android:gravity="center"
                 android:inputType="numberDecimal"
-                android:text="2.5"
+                android:text="3.0"
                 android:textColor="@color/accent_gold"
                 android:textSize="12sp"
                 android:textStyle="bold" />
