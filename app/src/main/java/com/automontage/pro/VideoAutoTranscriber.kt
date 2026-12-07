@@ -9,198 +9,225 @@ import android.media.MediaFormat
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
-import android.os.Handler
-import android.os.Looper
 import android.os.ParcelFileDescriptor
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
-import java.io.FileOutputStream
-import java.nio.ByteBuffer
-import java.nio.ByteOrder
-import kotlin.coroutines.resume
+import androidx.annotation.RequiresApi
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import java.io.ByteArrayOutputStream
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import kotlin.coroutines.resume
+import kotlin.math.abs
+
+data class TranscriptionProgress(
+    val currentChunk: Int,
+    val totalChunks: Int,
+    val partialTranscript: String
+)
 
 object VideoAutoTranscriber {
 
-    data class TranscriptionProgress(
-        val partialTranscript: String,
-        val currentChunk: Int,
-        val totalChunks: Int
-    )
+    private const val TARGET_SAMPLE_RATE = 16000
+    private const val BYTES_PER_SAMPLE = 2
+    private const val BYTES_PER_SECOND = TARGET_SAMPLE_RATE * BYTES_PER_SAMPLE
 
     suspend fun transcribeFullVideoAudio(
         context: Context,
         videoUri: Uri,
-        speechIntervalsMs: List<Pair<Long, Long>>,
+        speechIntervalsMs: List<Pair<Long, Long>> = emptyList(),
         languageTag: String = "ar-EG",
         onProgress: ((TranscriptionProgress) -> Unit)? = null
-    ): String? {
+    ): String? = withContext(Dispatchers.IO) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
-            return null
+            return@withContext null
         }
 
-        val fullPcmBytes = withContext(Dispatchers.IO) {
-            extract16kMonoPcmFromVideo(context, videoUri, maxDurationMs = 90_000L)
-        } ?: return null
+        val fullPcm16k = extractAndNormalize16kMonoPcm(context, videoUri)
+        if (fullPcm16k.isEmpty()) return@withContext null
 
-        val bytesPerMs = 32
-        val totalAudioMs = fullPcmBytes.size / bytesPerMs
-        if (totalAudioMs < 400) return null
+        val chunks = buildMacroAudioChunks(fullPcm16k, speechIntervalsMs)
+        if (chunks.isEmpty()) return@withContext null
 
-        val windows = buildSpeechWindows(speechIntervalsMs, totalAudioMs.toLong(), targetWindowMs = 5500L)
-        val allSentences = mutableListOf<String>()
+        val fullTranscript = StringBuilder()
 
-        for ((idx, win) in windows.withIndex()) {
-            val startByte = ((win.first * bytesPerMs).toInt() and 0x7FFFFFFE).coerceIn(0, fullPcmBytes.size)
-            val endByte = ((win.second * bytesPerMs).toInt() and 0x7FFFFFFE).coerceIn(startByte, fullPcmBytes.size)
-            if (endByte - startByte < 3200) continue
-
-            val chunkBytes = fullPcmBytes.copyOfRange(startByte, endByte)
-            val recognized = withTimeoutOrNull(9500L) {
-                runSpeechRecognizerOnPcmChunk(context, chunkBytes, languageTag)
+        for ((index, chunkPcm) in chunks.withIndex()) {
+            var chunkText = transcribeChunkWithRetry(context, chunkPcm, languageTag)
+            if (chunkText.isNotBlank()) {
+                if (fullTranscript.isNotEmpty()) fullTranscript.append(" ")
+                fullTranscript.append(chunkText.trim())
             }
 
-            if (!recognized.isNullOrBlank()) {
-                allSentences.add(recognized.trim())
-                val runningText = allSentences.joinToString(" ")
+            val currentText = fullTranscript.toString()
+            withContext(Dispatchers.Main) {
                 onProgress?.invoke(
                     TranscriptionProgress(
-                        partialTranscript = runningText,
-                        currentChunk = idx + 1,
-                        totalChunks = windows.size
+                        currentChunk = index + 1,
+                        totalChunks = chunks.size,
+                        partialTranscript = currentText
                     )
                 )
             }
 
-            delay(180L)
+            if (index < chunks.lastIndex) {
+                delay(450L)
+            }
         }
 
-        val finalResult = allSentences.joinToString(" ").trim()
-        return finalResult.ifEmpty { null }
+        fullTranscript.toString().trim().ifEmpty { null }
     }
 
-    private fun buildSpeechWindows(
-        speechIntervalsMs: List<Pair<Long, Long>>,
-        totalAudioMs: Long,
-        targetWindowMs: Long
-    ): List<Pair<Long, Long>> {
-        if (speechIntervalsMs.isEmpty()) {
-            val list = mutableListOf<Pair<Long, Long>>()
-            var cursor = 0L
-            while (cursor < totalAudioMs) {
-                val end = (cursor + targetWindowMs).coerceAtMost(totalAudioMs)
-                list.add(Pair(cursor, end))
-                cursor = end
-            }
-            return list
-        }
+    private fun buildMacroAudioChunks(
+        fullPcm: ByteArray,
+        speechIntervalsMs: List<Pair<Long, Long>>
+    ): List<ByteArray> {
+        val totalDurationMs = (fullPcm.size.toLong() * 1000L) / BYTES_PER_SECOND
+        if (totalDurationMs <= 0L) return emptyList()
 
-        val windows = mutableListOf<Pair<Long, Long>>()
-        var winStart = speechIntervalsMs.first().first.coerceAtLeast(0L)
-        var winEnd = speechIntervalsMs.first().second.coerceAtMost(totalAudioMs)
+        val macroRanges = mutableListOf<Pair<Long, Long>>()
 
-        for (i in 1 until speechIntervalsMs.size) {
-            val (s, e) = speechIntervalsMs[i]
-            val clampedEnd = e.coerceAtMost(totalAudioMs)
-            if (clampedEnd - winStart <= targetWindowMs) {
-                winEnd = clampedEnd
-            } else {
-                if (winEnd - winStart >= 400L) {
-                    windows.add(Pair(winStart, winEnd))
+        if (speechIntervalsMs.isNotEmpty()) {
+            val sorted = speechIntervalsMs.sortedBy { it.first }
+            var curStart = (sorted.first().first - 250L).coerceAtLeast(0L)
+            var curEnd = (sorted.first().second + 350L).coerceAtMost(totalDurationMs)
+
+            for (i in 1 until sorted.size) {
+                val nextStart = (sorted[i].first - 200L).coerceAtLeast(0L)
+                val nextEnd = (sorted[i].second + 350L).coerceAtMost(totalDurationMs)
+                val mergedLength = nextEnd - curStart
+                val gap = nextStart - curEnd
+
+                if (gap <= 2400L && mergedLength <= 9500L) {
+                    curEnd = maxOf(curEnd, nextEnd)
+                } else {
+                    macroRanges.add(Pair(curStart, curEnd))
+                    curStart = nextStart
+                    curEnd = nextEnd
                 }
-                winStart = s.coerceAtLeast(0L)
-                winEnd = clampedEnd
+            }
+            macroRanges.add(Pair(curStart, curEnd))
+        } else {
+            var pos = 0L
+            while (pos < totalDurationMs) {
+                val end = (pos + 8500L).coerceAtMost(totalDurationMs)
+                macroRanges.add(Pair(pos, end))
+                pos = end
             }
         }
-        if (winEnd - winStart >= 400L) {
-            windows.add(Pair(winStart, winEnd))
-        }
 
-        val finalWindows = mutableListOf<Pair<Long, Long>>()
-        for ((s, e) in windows) {
-            var cur = s
-            while (cur < e) {
-                val nextEnd = (cur + targetWindowMs).coerceAtMost(e)
-                if (nextEnd - cur >= 400L) {
-                    finalWindows.add(Pair(cur, nextEnd))
-                }
-                cur = nextEnd
-            }
-        }
-        return finalWindows
-    }
-
-    private suspend fun runSpeechRecognizerOnPcmChunk(
-        context: Context,
-        pcm16kBytes: ByteArray,
-        languageTag: String
-    ): String? = withContext(Dispatchers.Main) {
-        if (!SpeechRecognizer.isRecognitionAvailable(context)) {
-            return@withContext null
-        }
-
-        val pipe = try {
-            ParcelFileDescriptor.createPipe()
-        } catch (_: Exception) {
-            return@withContext null
-        }
-        val readFd = pipe[0]
-        val writeFd = pipe[1]
-
-        Thread {
-            try {
-                FileOutputStream(writeFd.fileDescriptor).use { out ->
-                    var offset = 0
-                    val chunkSize = 4096
-                    while (offset < pcm16kBytes.size) {
-                        val len = minOf(chunkSize, pcm16kBytes.size - offset)
-                        out.write(pcm16kBytes, offset, len)
-                        out.flush()
-                        offset += len
-                        Thread.sleep(10L)
+        val finalChunks = mutableListOf<ByteArray>()
+        for ((startMs, endMs) in macroRanges) {
+            var subStart = startMs
+            while (subStart < endMs) {
+                val subEnd = (subStart + 9500L).coerceAtMost(endMs)
+                if (subEnd - subStart >= 450L) {
+                    var startByte = ((subStart * BYTES_PER_SECOND) / 1000L).toInt()
+                    var endByte = ((subEnd * BYTES_PER_SECOND) / 1000L).toInt()
+                    if (startByte % 2 != 0) startByte--
+                    if (endByte % 2 != 0) endByte--
+                    startByte = startByte.coerceIn(0, fullPcm.size)
+                    endByte = endByte.coerceIn(startByte, fullPcm.size)
+                    if (endByte - startByte >= 3200) {
+                        finalChunks.add(fullPcm.copyOfRange(startByte, endByte))
                     }
-                    val silencePad = ByteArray(14400)
-                    out.write(silencePad)
-                    out.flush()
                 }
-            } catch (_: Exception) {
-            } finally {
+                subStart = subEnd
+            }
+        }
+
+        return finalChunks
+    }
+
+    @RequiresApi(Build.VERSION_CODES.TIRAMISU)
+    private suspend fun transcribeChunkWithRetry(
+        context: Context,
+        chunkPcm: ByteArray,
+        languageTag: String
+    ): String {
+        val firstAttempt = transcribeSingleChunk(context, chunkPcm, languageTag)
+        if (firstAttempt.text.isNotBlank()) {
+            return firstAttempt.text
+        }
+        if (firstAttempt.errorCode == SpeechRecognizer.ERROR_RECOGNIZER_BUSY ||
+            firstAttempt.errorCode == SpeechRecognizer.ERROR_CLIENT
+        ) {
+            delay(850L)
+            return transcribeSingleChunk(context, chunkPcm, languageTag).text
+        }
+        return ""
+    }
+
+    private data class ChunkRecognitionOutcome(
+        val text: String,
+        val errorCode: Int = 0
+    )
+
+    @RequiresApi(Build.VERSION_CODES.TIRAMISU)
+    private suspend fun transcribeSingleChunk(
+        context: Context,
+        chunkPcm: ByteArray,
+        languageTag: String
+    ): ChunkRecognitionOutcome = withContext(Dispatchers.Main) {
+        val result = withTimeoutOrNull(18_000L) {
+            val pipe = ParcelFileDescriptor.createPipe()
+            val readFd = pipe[0]
+            val writeFd = pipe[1]
+
+            val writerJob = CoroutineScope(Dispatchers.IO).launch {
                 try {
-                    writeFd.close()
+                    ParcelFileDescriptor.AutoCloseOutputStream(writeFd).use { out ->
+                        val stepBytes = 3200 // 100ms of 16kHz 16-bit mono PCM
+                        var offset = 0
+                        while (offset < chunkPcm.size) {
+                            val len = minOf(stepBytes, chunkPcm.size - offset)
+                            out.write(chunkPcm, offset, len)
+                            out.flush()
+                            offset += len
+                            delay(45L)
+                        }
+                        // Trailing 1.2s silence so SpeechRecognizer flushes final words cleanly
+                        val trailingSilence = ByteArray(BYTES_PER_SECOND + (BYTES_PER_SECOND / 5))
+                        out.write(trailingSilence)
+                        out.flush()
+                        delay(250L)
+                    }
                 } catch (_: Exception) {
+                    try {
+                        writeFd.close()
+                    } catch (_: Exception) {
+                    }
                 }
             }
-        }.start()
 
-        suspendCancellableCoroutine { cont ->
-            var recognizer: SpeechRecognizer? = null
-            var finished = false
-            var bestTranscript = ""
+            suspendCancellableCoroutine { continuation ->
+                val recognizer = SpeechRecognizer.createSpeechRecognizer(context)
+                var bestPartial = ""
+                var completed = false
 
-            fun finishOnce(result: String?) {
-                if (!finished) {
-                    finished = true
+                fun completeOnce(outcome: ChunkRecognitionOutcome) {
+                    if (completed) return
+                    completed = true
+                    writerJob.cancel()
                     try {
-                        recognizer?.destroy()
+                        recognizer.destroy()
                     } catch (_: Exception) {
                     }
                     try {
                         readFd.close()
                     } catch (_: Exception) {
                     }
-                    if (cont.isActive) {
-                        cont.resume(result)
+                    if (continuation.isActive) {
+                        continuation.resume(outcome)
                     }
                 }
-            }
 
-            try {
-                recognizer = SpeechRecognizer.createSpeechRecognizer(context)
                 recognizer.setRecognitionListener(object : RecognitionListener {
                     override fun onReadyForSpeech(params: Bundle?) {}
                     override fun onBeginningOfSpeech() {}
@@ -208,25 +235,26 @@ object VideoAutoTranscriber {
                     override fun onBufferReceived(buffer: ByteArray?) {}
                     override fun onEndOfSpeech() {}
 
-                    override fun onError(error: Int) {
-                        finishOnce(bestTranscript.trim().ifEmpty { null })
+                    override fun onPartialResults(partialResults: Bundle?) {
+                        val matches = partialResults
+                            ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                        val candidate = matches?.firstOrNull()?.trim().orEmpty()
+                        if (candidate.length >= bestPartial.length) {
+                            bestPartial = candidate
+                        }
                     }
 
                     override fun onResults(results: Bundle?) {
-                        val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-                        val text = matches?.firstOrNull()?.trim() ?: ""
-                        if (text.length >= bestTranscript.length) {
-                            bestTranscript = text
-                        }
-                        finishOnce(bestTranscript.trim().ifEmpty { null })
+                        val matches = results
+                            ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                        val finalStr = matches?.firstOrNull()?.trim()
+                            ?.takeIf { it.isNotEmpty() }
+                            ?: bestPartial
+                        completeOnce(ChunkRecognitionOutcome(text = finalStr, errorCode = 0))
                     }
 
-                    override fun onPartialResults(partialResults: Bundle?) {
-                        val matches = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-                        val partial = matches?.firstOrNull()?.trim() ?: ""
-                        if (partial.length > bestTranscript.length) {
-                            bestTranscript = partial
-                        }
+                    override fun onError(error: Int) {
+                        completeOnce(ChunkRecognitionOutcome(text = bestPartial, errorCode = error))
                     }
 
                     override fun onEvent(eventType: Int, params: Bundle?) {}
@@ -239,121 +267,106 @@ object VideoAutoTranscriber {
                     )
                     putExtra(RecognizerIntent.EXTRA_LANGUAGE, languageTag)
                     putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                        putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE, readFd)
-                        putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_CHANNEL_COUNT, 1)
-                        putExtra(
-                            RecognizerIntent.EXTRA_AUDIO_SOURCE_ENCODING,
-                            AudioFormat.ENCODING_PCM_16BIT
-                        )
-                        putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_SAMPLING_RATE, 16000)
-                    }
+                    putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+                    putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE, readFd)
+                    putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_CHANNEL_COUNT, 1)
+                    putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_ENCODING, AudioFormat.ENCODING_PCM_16BIT)
+                    putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_SAMPLING_RATE, TARGET_SAMPLE_RATE)
+                    putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1500L)
+                    putExtra(
+                        RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS,
+                        1500L
+                    )
                 }
 
-                recognizer.startListening(intent)
-            } catch (_: Exception) {
-                finishOnce(null)
-            }
+                continuation.invokeOnCancellation {
+                    completeOnce(ChunkRecognitionOutcome(text = bestPartial, errorCode = -1))
+                }
 
-            cont.invokeOnCancellation {
-                Handler(Looper.getMainLooper()).post {
-                    finishOnce(bestTranscript.trim().ifEmpty { null })
+                try {
+                    recognizer.startListening(intent)
+                } catch (_: Exception) {
+                    completeOnce(ChunkRecognitionOutcome(text = bestPartial, errorCode = -2))
                 }
             }
         }
+
+        result ?: ChunkRecognitionOutcome(text = "", errorCode = -3)
     }
 
-    private fun extract16kMonoPcmFromVideo(
-        context: Context,
-        videoUri: Uri,
-        maxDurationMs: Long
-    ): ByteArray? {
+    private fun extractAndNormalize16kMonoPcm(context: Context, videoUri: Uri): ByteArray {
         val extractor = MediaExtractor()
-        return try {
+        try {
             extractor.setDataSource(context, videoUri, null)
             var audioTrackIndex = -1
+            var inputFormat: MediaFormat? = null
+
             for (i in 0 until extractor.trackCount) {
-                val format = extractor.getTrackFormat(i)
-                val mime = format.getString(MediaFormat.KEY_MIME) ?: ""
+                val fmt = extractor.getTrackFormat(i)
+                val mime = fmt.getString(MediaFormat.KEY_MIME) ?: ""
                 if (mime.startsWith("audio/")) {
                     audioTrackIndex = i
+                    inputFormat = fmt
                     break
                 }
             }
-            if (audioTrackIndex < 0) return null
+
+            if (audioTrackIndex < 0 || inputFormat == null) return ByteArray(0)
 
             extractor.selectTrack(audioTrackIndex)
-            val audioFormat = extractor.getTrackFormat(audioTrackIndex)
-            val mime = audioFormat.getString(MediaFormat.KEY_MIME) ?: "audio/mp4a-latm"
-            var srcRate = if (audioFormat.containsKey(MediaFormat.KEY_SAMPLE_RATE)) {
-                audioFormat.getInteger(MediaFormat.KEY_SAMPLE_RATE)
-            } else {
-                44100
-            }
-            var srcChannels = if (audioFormat.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) {
-                audioFormat.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
-            } else {
-                1
-            }
+            val mime = inputFormat.getString(MediaFormat.KEY_MIME) ?: return ByteArray(0)
+            var sampleRate = inputFormat.getInteger(MediaFormat.KEY_SAMPLE_RATE)
+            var channelCount = inputFormat.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
 
             val codec = MediaCodec.createDecoderByType(mime)
-            codec.configure(audioFormat, null, null, 0)
+            codec.configure(inputFormat, null, null, 0)
             codec.start()
 
-            val monoSamples = ArrayList<Short>(16000 * 45)
+            val decodedStream = ByteArrayOutputStream()
             val bufferInfo = MediaCodec.BufferInfo()
             var sawInputEOS = false
             var sawOutputEOS = false
 
             while (!sawOutputEOS) {
                 if (!sawInputEOS) {
-                    val inIdx = codec.dequeueInputBuffer(5000L)
+                    val inIdx = codec.dequeueInputBuffer(10_000L)
                     if (inIdx >= 0) {
                         val inBuf = codec.getInputBuffer(inIdx)
                         if (inBuf != null) {
-                            val sampleSize = extractor.readSampleData(inBuf, 0)
-                            val ptsUs = extractor.sampleTime
-                            if (sampleSize < 0 || ptsUs > maxDurationMs * 1000L) {
+                            val size = extractor.readSampleData(inBuf, 0)
+                            if (size < 0) {
                                 codec.queueInputBuffer(
-                                    inIdx, 0, 0, 0L,
-                                    MediaCodec.BUFFER_FLAG_END_OF_STREAM
+                                    inIdx, 0, 0, 0L, MediaCodec.BUFFER_FLAG_END_OF_STREAM
                                 )
                                 sawInputEOS = true
                             } else {
-                                codec.queueInputBuffer(inIdx, 0, sampleSize, ptsUs, 0)
+                                codec.queueInputBuffer(inIdx, 0, size, extractor.sampleTime, 0)
                                 extractor.advance()
                             }
                         }
                     }
                 }
 
-                val outIdx = codec.dequeueOutputBuffer(bufferInfo, 5000L)
-                if (outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
-                    val outFmt = codec.outputFormat
-                    if (outFmt.containsKey(MediaFormat.KEY_SAMPLE_RATE)) {
-                        srcRate = outFmt.getInteger(MediaFormat.KEY_SAMPLE_RATE)
-                    }
-                    if (outFmt.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) {
-                        srcChannels = outFmt.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
-                    }
-                } else if (outIdx >= 0) {
+                val outIdx = codec.dequeueOutputBuffer(bufferInfo, 10_000L)
+                if (outIdx >= 0) {
                     val outBuf = codec.getOutputBuffer(outIdx)
                     if (outBuf != null && bufferInfo.size > 0) {
+                        val chunk = ByteArray(bufferInfo.size)
                         outBuf.position(bufferInfo.offset)
-                        outBuf.limit(bufferInfo.offset + bufferInfo.size)
-                        outBuf.order(ByteOrder.LITTLE_ENDIAN)
-                        val chCount = srcChannels.coerceAtLeast(1)
-                        while (outBuf.remaining() >= chCount * 2) {
-                            var sum = 0
-                            for (c in 0 until chCount) {
-                                sum += outBuf.short.toInt()
-                            }
-                            monoSamples.add((sum / chCount).toShort())
-                        }
+                        outBuf.get(chunk)
+                        decodedStream.write(chunk)
                     }
                     codec.releaseOutputBuffer(outIdx, false)
                     if ((bufferInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) {
                         sawOutputEOS = true
+                    }
+                } else if (outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                    val newFmt = codec.outputFormat
+                    if (newFmt.containsKey(MediaFormat.KEY_SAMPLE_RATE)) {
+                        sampleRate = newFmt.getInteger(MediaFormat.KEY_SAMPLE_RATE)
+                    }
+                    if (newFmt.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) {
+                        channelCount = newFmt.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
                     }
                 }
             }
@@ -361,23 +374,58 @@ object VideoAutoTranscriber {
             codec.stop()
             codec.release()
 
-            if (monoSamples.isEmpty()) return null
-
-            val ratio = srcRate.toDouble() / 16000.0
-            val targetLen = (monoSamples.size / ratio).toInt().coerceAtLeast(1)
-            val byteBuffer = ByteBuffer.allocate(targetLen * 2).order(ByteOrder.LITTLE_ENDIAN)
-            for (i in 0 until targetLen) {
-                val srcIdx = (i * ratio).toInt().coerceIn(0, monoSamples.size - 1)
-                byteBuffer.putShort(monoSamples[srcIdx])
-            }
-            byteBuffer.array()
+            return resampleAndBoostTo16kMono(decodedStream.toByteArray(), sampleRate, channelCount)
         } catch (_: Exception) {
-            null
+            return ByteArray(0)
         } finally {
             try {
                 extractor.release()
             } catch (_: Exception) {
             }
         }
+    }
+
+    private fun resampleAndBoostTo16kMono(
+        rawPcm: ByteArray,
+        srcSampleRate: Int,
+        channelCount: Int
+    ): ByteArray {
+        if (rawPcm.isEmpty() || channelCount <= 0 || srcSampleRate <= 0) return ByteArray(0)
+
+        val shortBuf = ByteBuffer.wrap(rawPcm).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()
+        val totalFrames = shortBuf.limit() / channelCount
+        if (totalFrames == 0) return ByteArray(0)
+
+        val mono = FloatArray(totalFrames)
+        var maxPeak = 1f
+        for (f in 0 until totalFrames) {
+            var sum = 0f
+            for (ch in 0 until channelCount) {
+                sum += shortBuf.get(f * channelCount + ch)
+            }
+            val avg = sum / channelCount
+            mono[f] = avg
+            val absVal = abs(avg)
+            if (absVal > maxPeak) maxPeak = absVal
+        }
+
+        // Normalize quiet speech so SpeechRecognizer picks up every word clearly
+        val gain = (24000f / maxPeak).coerceIn(1.0f, 4.5f)
+
+        val ratio = srcSampleRate.toDouble() / TARGET_SAMPLE_RATE.toDouble()
+        val outFrames = (totalFrames / ratio).toInt()
+        if (outFrames <= 0) return ByteArray(0)
+
+        val outBuffer = ByteBuffer.allocate(outFrames * 2).order(ByteOrder.LITTLE_ENDIAN)
+        for (i in 0 until outFrames) {
+            val srcPos = i * ratio
+            val idx = srcPos.toInt()
+            val frac = (srcPos - idx).toFloat()
+            val s1 = mono[idx]
+            val s2 = if (idx + 1 < totalFrames) mono[idx + 1] else s1
+            val sample = ((s1 + frac * (s2 - s1)) * gain).toInt().coerceIn(-32768, 32767)
+            outBuffer.putShort(sample.toShort())
+        }
+        return outBuffer.array()
     }
 }
