@@ -266,31 +266,96 @@ object VoiceCaptionAnalyzer {
             idx = endIdx
         }
 
-        val activeStart: Long
-        val activeEnd: Long
-        if (autoJumpCutEnabled && jumpCutClips.isNotEmpty()) {
-            activeStart = 120L
-            activeEnd = jumpCutClips.last().outputEndMs.coerceAtLeast(1000L)
-        } else {
-            activeStart = speechIntervalsMs.firstOrNull()?.first ?: 200L
-            activeEnd = (speechIntervalsMs.lastOrNull()?.second ?: totalDurationMs)
-                .coerceAtLeast(activeStart + 1000L)
-        }
+        val timelineWindows = buildSpeechTimelineWindows(
+            speechIntervalsMs = speechIntervalsMs,
+            jumpCutClips = jumpCutClips,
+            autoJumpCutEnabled = autoJumpCutEnabled,
+            totalDurationMs = totalDurationMs
+        )
 
-        val totalSpan = (activeEnd - activeStart).coerceAtLeast(800L)
-        val rawPerChunkMs = totalSpan / chunks.size
+        val totalActiveSpeechMs = timelineWindows.sumOf { (it.second - it.first).coerceAtLeast(1L) }
+            .coerceAtLeast(600L)
+
+        val chunkWeights = chunks.map { phrase ->
+            phrase.sumOf { w -> (w.length.coerceAtLeast(2) + 1).toLong() }
+        }
+        val totalWeight = chunkWeights.sum().coerceAtLeast(1L)
+
+        val syncLeadMs = 110L
+        var cumulativeWeight = 0L
+        val rawSlots = mutableListOf<Pair<Long, Long>>()
+
+        for (i in chunks.indices) {
+            val w = chunkWeights[i]
+            val startActiveOffset = (cumulativeWeight * totalActiveSpeechMs) / totalWeight
+            cumulativeWeight += w
+            val endActiveOffset = (cumulativeWeight * totalActiveSpeechMs) / totalWeight
+
+            val mappedStart = mapActiveOffsetToTimelineMs(startActiveOffset, timelineWindows)
+            val mappedEnd = mapActiveOffsetToTimelineMs(endActiveOffset, timelineWindows)
+
+            val adjustedStart = (mappedStart - syncLeadMs).coerceAtLeast(0L)
+            val adjustedEnd = (mappedEnd - 30L).coerceAtLeast(adjustedStart + 260L)
+            rawSlots.add(Pair(adjustedStart, adjustedEnd))
+        }
 
         val result = mutableListOf<CaptionSegment>()
         for (i in chunks.indices) {
-            val phraseWords = chunks[i]
-            val phraseText = phraseWords.joinToString(" ")
-            val s = activeStart + i * rawPerChunkMs
-            val naturalMaxDuration = (phraseWords.size * 580L).coerceIn(1100L, 2800L)
-            val idealDuration = minOf(rawPerChunkMs - 40L, naturalMaxDuration).coerceAtLeast(350L)
-            val e = (s + idealDuration).coerceAtMost(activeEnd)
+            val phraseText = chunks[i].joinToString(" ")
+            val s = rawSlots[i].first
+            val nextStart = if (i + 1 < rawSlots.size) rawSlots[i + 1].first - 25L else totalDurationMs
+            val e = rawSlots[i].second
+                .coerceAtMost(nextStart.coerceAtLeast(s + 240L))
+                .coerceAtMost(totalDurationMs)
+                .coerceAtLeast(s + 220L)
+
             val styled = SmartTextEngine.tokenizeAndHighlight(phraseText, smartHighlightEnabled)
-            result.add(CaptionSegment(s, e.coerceAtLeast(s + 250L), phraseText, styled))
+            result.add(CaptionSegment(s, e, phraseText, styled))
         }
         return result
+    }
+
+    private fun buildSpeechTimelineWindows(
+        speechIntervalsMs: List<Pair<Long, Long>>,
+        jumpCutClips: List<JumpCutClip>,
+        autoJumpCutEnabled: Boolean,
+        totalDurationMs: Long
+    ): List<Pair<Long, Long>> {
+        if (autoJumpCutEnabled && jumpCutClips.isNotEmpty()) {
+            return jumpCutClips.map { Pair(it.outputStartMs, it.outputEndMs) }
+        }
+
+        if (speechIntervalsMs.isNotEmpty()) {
+            val filtered = speechIntervalsMs.filterIndexed { index, pair ->
+                val len = pair.second - pair.first
+                val isTailNoise = index == speechIntervalsMs.lastIndex &&
+                    index > 0 &&
+                    len < 320L &&
+                    (pair.first - speechIntervalsMs[index - 1].second) > 1400L
+                !isTailNoise && len >= 180L
+            }
+            if (filtered.isNotEmpty()) {
+                return filtered.map { (s, e) ->
+                    Pair(s.coerceAtLeast(0L), e.coerceAtMost(totalDurationMs))
+                }
+            }
+        }
+
+        return listOf(Pair(150L, totalDurationMs.coerceAtLeast(1000L)))
+    }
+
+    private fun mapActiveOffsetToTimelineMs(
+        activeOffsetMs: Long,
+        windows: List<Pair<Long, Long>>
+    ): Long {
+        var remaining = activeOffsetMs.coerceAtLeast(0L)
+        for ((winStart, winEnd) in windows) {
+            val span = (winEnd - winStart).coerceAtLeast(1L)
+            if (remaining <= span) {
+                return winStart + remaining
+            }
+            remaining -= span
+        }
+        return windows.lastOrNull()?.second ?: activeOffsetMs
     }
 }
