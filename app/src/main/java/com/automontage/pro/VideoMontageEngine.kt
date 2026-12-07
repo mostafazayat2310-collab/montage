@@ -13,13 +13,13 @@ import android.graphics.Path
 import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.Typeface
+import android.media.ExifInterface
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.os.Handler
 import android.os.Looper
 import android.provider.MediaStore
-import androidx.exifinterface.media.ExifInterface
 import androidx.media3.common.Effect
 import androidx.media3.common.MediaItem
 import androidx.media3.common.audio.AudioProcessor
@@ -35,6 +35,7 @@ import androidx.media3.transformer.Effects
 import androidx.media3.transformer.ExportException
 import androidx.media3.transformer.ExportResult
 import androidx.media3.transformer.Transformer
+import com.google.common.collect.ImmutableList
 import java.io.File
 import java.io.FileInputStream
 import java.nio.ByteBuffer
@@ -46,7 +47,6 @@ import kotlin.math.exp
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sin
-import kotlin.math.sqrt
 import kotlin.math.tanh
 
 @UnstableApi
@@ -87,18 +87,22 @@ object VideoMontageEngine {
 
     private fun readExifRotation(context: Context, uri: Uri): Int {
         return try {
-            context.contentResolver.openInputStream(uri)?.use { stream ->
-                val exif = ExifInterface(stream)
-                when (exif.getAttributeInt(
-                    ExifInterface.TAG_ORIENTATION,
-                    ExifInterface.ORIENTATION_NORMAL
-                )) {
-                    ExifInterface.ORIENTATION_ROTATE_90 -> 90
-                    ExifInterface.ORIENTATION_ROTATE_180 -> 180
-                    ExifInterface.ORIENTATION_ROTATE_270 -> 270
-                    else -> 0
-                }
-            } ?: 0
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                context.contentResolver.openInputStream(uri)?.use { stream ->
+                    val exif = ExifInterface(stream)
+                    when (exif.getAttributeInt(
+                        ExifInterface.TAG_ORIENTATION,
+                        ExifInterface.ORIENTATION_NORMAL
+                    )) {
+                        ExifInterface.ORIENTATION_ROTATE_90 -> 90
+                        ExifInterface.ORIENTATION_ROTATE_180 -> 180
+                        ExifInterface.ORIENTATION_ROTATE_270 -> 270
+                        else -> 0
+                    }
+                } ?: 0
+            } else {
+                0
+            }
         } catch (_: Exception) {
             0
         }
@@ -245,7 +249,7 @@ object VideoMontageEngine {
             }
 
             val dynamicOverlay = DynamicMontageOverlay(outW, outH, config)
-            val overlayEffect = OverlayEffect(listOf(dynamicOverlay))
+            val overlayEffect = OverlayEffect(ImmutableList.of(dynamicOverlay))
 
             val vocalDspProcessor = VocalStudioDspProcessor(
                 noiseReductionEnabled = config.noiseReductionEnabled,
@@ -268,7 +272,7 @@ object VideoMontageEngine {
             val transformer = Transformer.Builder(context)
                 .addListener(object : Transformer.Listener {
                     override fun onCompleted(composition: Composition, exportResult: ExportResult) {
-                        dynamicOverlay.release()
+                        dynamicOverlay.releaseBitmaps()
                         val savedLocation = saveToPublicMoviesGallery(context, tempOutFile)
                         tempOutFile.delete()
                         mainHandler.post {
@@ -281,7 +285,7 @@ object VideoMontageEngine {
                         exportResult: ExportResult,
                         exportException: ExportException
                     ) {
-                        dynamicOverlay.release()
+                        dynamicOverlay.releaseBitmaps()
                         tempOutFile.delete()
                         mainHandler.post {
                             onError(exportException.localizedMessage ?: "خطأ غير متوقع في الرندر")
@@ -443,7 +447,6 @@ object VideoMontageEngine {
             val enterProgress = (timeMs.toFloat() / 360f).coerceIn(0f, 1f)
             val exitProgress = ((hookEndMs - timeMs).toFloat() / 320f).coerceIn(0f, 1f)
 
-            // Spring overshoot curve for punchy entrance
             val springScale = if (enterProgress < 1f) {
                 val t = enterProgress - 1f
                 1f + t * t * (2.6f * t + 1.6f)
@@ -470,7 +473,6 @@ object VideoMontageEngine {
             val rect = RectF(-bannerW / 2f, -bannerH / 2f, bannerW / 2f, bannerH / 2f)
             val cornerRadius = bannerH * 0.28f
 
-            // Dark glassmorphic pill background
             hookBgPaint.shader = LinearGradient(
                 rect.left, rect.top, rect.right, rect.bottom,
                 intArrayOf(
@@ -482,7 +484,6 @@ object VideoMontageEngine {
             )
             canvas.drawRoundRect(rect, cornerRadius, cornerRadius, hookBgPaint)
 
-            // Animated sweeping neon border
             val sweepPhase = ((timeMs % 1400L) / 1400f) * bannerW * 2f - bannerW
             hookBorderPaint.shader = LinearGradient(
                 rect.left + sweepPhase, rect.top,
@@ -494,7 +495,6 @@ object VideoMontageEngine {
             hookBorderPaint.alpha = (255 * alphaFactor).toInt()
             canvas.drawRoundRect(rect, cornerRadius, cornerRadius, hookBorderPaint)
 
-            // Top floating hook tag badge
             val tagW = bannerW * 0.30f
             val tagH = bannerH * 0.34f
             val tagRect = RectF(-tagW / 2f, rect.top - tagH * 0.55f, tagW / 2f, rect.top + tagH * 0.45f)
@@ -507,7 +507,6 @@ object VideoMontageEngine {
             val badgeBaseline = tagRect.centerY() - (badgeTextPaint.descent() + badgeTextPaint.ascent()) / 2f
             canvas.drawText("$hookEmoji ترند الآن", 0f, badgeBaseline, badgeTextPaint)
 
-            // Main hook headline fitted cleanly inside banner
             var fontSize = bannerH * 0.40f
             hookTextPaint.textSize = fontSize
             while (hookTextPaint.measureText(resolvedHookText) > bannerW * 0.88f && fontSize > 24f) {
@@ -545,7 +544,7 @@ object VideoMontageEngine {
 
                 val enterAlpha = ((timeMs - startMs).toFloat() / 220f).coerceIn(0f, 1f)
                 val exitAlpha = ((endMs - timeMs).toFloat() / 220f).coerceIn(0f, 1f)
-                val alpha = min(enterAlpha, exitAlpha).coerceIn(0f, 1f)
+                val alphaFactor = min(enterAlpha, exitAlpha).coerceIn(0f, 1f)
                 val popScale = 0.92f + 0.08f * enterAlpha
 
                 val cardRect = when (config.imageLayoutModeIndex) {
@@ -564,12 +563,10 @@ object VideoMontageEngine {
                 cardClipPath.addRoundRect(cardRect, radius, radius, Path.Direction.CW)
                 canvas.clipPath(cardClipPath)
 
-                val imgPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
-                    this.alpha = (255 * alpha).toInt()
-                }
+                val imgPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+                imgPaint.alpha = (255 * alphaFactor).toInt()
                 canvas.drawBitmap(bgBmp, null, cardRect, imgPaint)
 
-                // Fit foreground image proportionally without distortion
                 val scale = min(
                     cardRect.width() / fgBmp.width.toFloat(),
                     cardRect.height() / fgBmp.height.toFloat()
@@ -586,10 +583,9 @@ object VideoMontageEngine {
                 canvas.restore()
 
                 if (config.imageLayoutModeIndex != 1) {
-                    cardBorderPaint.alpha = (255 * alpha).toInt()
+                    cardBorderPaint.alpha = (255 * alphaFactor).toInt()
                     canvas.drawRoundRect(cardRect, radius, radius, cardBorderPaint)
 
-                    // Top pill label
                     val pillW = width * 0.24f
                     val pillH = height * 0.032f
                     val pillRect = RectF(
@@ -598,16 +594,16 @@ object VideoMontageEngine {
                         cardRect.right - width * 0.03f,
                         cardRect.top + height * 0.015f + pillH
                     )
-                    badgeBgPaint.color = Color.argb((220 * alpha).toInt(), 20, 24, 36)
+                    badgeBgPaint.color = Color.argb((220 * alphaFactor).toInt(), 20, 24, 36)
                     canvas.drawRoundRect(pillRect, pillH * 0.5f, pillH * 0.5f, badgeBgPaint)
 
                     val tagPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                         color = Color.WHITE
-                        alpha = (255 * alpha).toInt()
                         textSize = pillH * 0.56f
                         textAlign = Paint.Align.CENTER
                         typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
                     }
+                    tagPaint.alpha = (255 * alphaFactor).toInt()
                     val baseY = pillRect.centerY() - (tagPaint.descent() + tagPaint.ascent()) / 2f
                     canvas.drawText("📌 توضيح", pillRect.centerX(), baseY, tagPaint)
                 }
@@ -654,7 +650,6 @@ object VideoMontageEngine {
                 canvas.drawRoundRect(boxRect, boxH * 0.34f, boxH * 0.34f, captionBoxPaint)
             }
 
-            // Draw RTL Arabic words from right to left
             var cursorRight = totalTextW / 2f
             val textBaseline = -(captionTextPaint.descent() + captionTextPaint.ascent()) / 2f
 
@@ -713,7 +708,7 @@ object VideoMontageEngine {
             }
         }
 
-        fun release() {
+        fun releaseBitmaps() {
             pingPongBitmaps.forEach { if (!it.isRecycled) it.recycle() }
         }
     }
@@ -729,7 +724,6 @@ object VideoMontageEngine {
         private var channelCount = 1
         private var processedSamples = 0L
 
-        // Cascaded 2nd-order High-Pass Filter coefficients (cuts car/wind rumble < 155Hz)
         private var b0 = 1.0
         private var b1 = 0.0
         private var b2 = 0.0
@@ -744,11 +738,9 @@ object VideoMontageEngine {
         private val hp2Y1 = DoubleArray(8)
         private val hp2Y2 = DoubleArray(8)
 
-        // Adaptive noise gate & floor tracker
         private var noiseFloorRms = 420.0
         private var gateGain = 1.0
 
-        // Cathedral reverb comb buffers
         private var reverbDelay1 = FloatArray(1)
         private var reverbDelay2 = FloatArray(1)
         private var reverbDelay3 = FloatArray(1)
@@ -808,14 +800,12 @@ object VideoMontageEngine {
 
                     if (noiseReductionEnabled) {
                         val c = ch.coerceAtMost(7)
-                        // Stage 1 High-Pass (removes car engine rumble)
                         val y1 = b0 * s + b1 * hpX1[c] + b2 * hpX2[c] - a1 * hpY1[c] - a2 * hpY2[c]
                         hpX2[c] = hpX1[c]
                         hpX1[c] = s
                         hpY2[c] = hpY1[c]
                         hpY1[c] = y1
 
-                        // Stage 2 High-Pass (24dB/oct steepness)
                         val y2 = b0 * y1 + b1 * hp2X1[c] + b2 * hp2X2[c] - a1 * hp2Y1[c] - a2 * hp2Y2[c]
                         hp2X2[c] = hp2X1[c]
                         hp2X1[c] = y1
@@ -831,7 +821,6 @@ object VideoMontageEngine {
                 val avgLevel = frameEnergySum / channelCount
 
                 if (noiseReductionEnabled) {
-                    // Track stationary car/wind noise floor slowly
                     if (avgLevel < noiseFloorRms * 1.45) {
                         noiseFloorRms = noiseFloorRms * 0.996 + avgLevel * 0.004
                     } else {
@@ -840,9 +829,9 @@ object VideoMontageEngine {
 
                     val threshold = max(noiseFloorRms * 1.65, 580.0)
                     val targetGain = if (avgLevel >= threshold) {
-                        1.18 // Slight vocal presence boost during speech
+                        1.18
                     } else {
-                        0.12 // Attenuate background car noise by ~88% during pauses
+                        0.12
                     }
 
                     val coeff = if (targetGain > gateGain) 0.035 else 0.0035
@@ -877,7 +866,6 @@ object VideoMontageEngine {
 
                     outSample += sfxVal
 
-                    // Soft limiter to prevent clipping
                     val limited = tanh(outSample / 32768.0) * 32000.0
                     outBuffer.putShort(limited.toInt().coerceIn(-32768, 32767).toShort())
                 }
