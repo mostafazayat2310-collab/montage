@@ -1,0 +1,75 @@
+package com.automontage.pro
+
+object SmartTextEngine {
+
+    private val powerWords = setOf(
+        "مفاجأة", "مفاجاه", "خطير", "خطيرة", "مجاناً", "مجانا", "ببلاش",
+        "سر", "أسرار", "اسرار", "مستحيل", "كارثة", "كارثه", "أول", "اول",
+        "أفضل", "افضل", "أقوى", "اقوى", "فوراً", "فورا", "حصرياً", "حصريا",
+        "مذهل", "حقيقة", "حقيقه", "تحذير", "لازم", "مليون", "ألف", "الف",
+        "مليار", "نهائياً", "نهائيا", "صدمة", "صدمه", "فضيحة", "فضيحه",
+        "ناري", "نارية", "أسطوري", "اسطوري", "رسمياً", "رسميا", "عاجل",
+        "ممنوع", "غلط", "صح", "تدمير", "انفجار", "رهيب", "خرافي",
+        "تحدي", "بطل", "فوز", "خسارة", "أخيراً", "اخيرا", "بدون"
+    )
+
+    private val numberRegex = Regex(".*[0-9٠-٩%$€£]+.*")
+
+    fun tokenizeAndHighlight(phrase: String, highlightEnabled: Boolean): List<StyledWord> {
+        val rawWords = phrase.trim().split(Regex("\s+")).filter { it.isNotBlank() }
+        if (rawWords.isEmpty()) return emptyList()
+
+        if (!highlightEnabled) {
+            return rawWords.map { StyledWord(it, "#FFD60A", false) }
+        }
+
+        var anyHighlighted = false
+        val styled = rawWords.map { token ->
+            val stripped = token.replace(Regex("[،.؟!؛:"()\[\]{}]"), "")
+            when {
+                numberRegex.matches(stripped) -> {
+                    anyHighlighted = true
+                    StyledWord(token, "#00F0FF", true)
+                }
+                powerWords.contains(stripped) || powerWords.any { stripped.startsWith("ال$it") } -> {
+                    anyHighlighted = true
+                    StyledWord(token, "#FF2A6D", true)
+                }
+                else -> {
+                    StyledWord(token, "#FFFFFF", false)
+                }
+            }
+        }.toMutableList()
+
+        if (!anyHighlighted && styled.size >= 2) {
+            val bestIdx = styled.indices.maxByOrNull { styled[it].word.length } ?: 0
+            styled[bestIdx] = styled[bestIdx].copy(colorHex = "#FFD60A", isHighlighted = true)
+        }
+
+        return styled
+    }
+
+    fun generateHookIdeas(scriptText: String): List<String> {
+        val clean = scriptText.trim()
+        val keywords = clean.split(Regex("\s+"))
+            .map { it.replace(Regex("[،.؟!؛:"]"), "") }
+            .filter { it.length >= 4 }
+            .distinct()
+            .take(3)
+
+        val topicHint = if (keywords.isNotEmpty()) {
+            keywords.joinToString(" ")
+        } else {
+            "الموضوع ده"
+        }
+
+        return listOf(
+            "🚨 اوعى تفوّت الحقيقة ورا $topicHint!",
+            "⚡ سر خطير محدش هيقولك عليه في $topicHint!",
+            "🔥 ٩٩٪ من الناس فاهمين $topicHint غلط!",
+            "😱 شوف اللي حصل لما جرّبت $topicHint بنفسك!",
+            "💎 ٣ خطوات هتغيّر النتيجة تماماً في $topicHint!",
+            "🛑 استنى ثانية واحدة قبل ما تبدأ في $topicHint!"
+        )
+    }
+}

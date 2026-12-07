@@ -1,0 +1,97 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:layout_marginBottom="8dp"
+    android:background="@drawable/bg_hook_normal"
+    android:gravity="center_vertical"
+    android:orientation="horizontal"
+    android:padding="10dp">
+
+    <ImageView
+        android:id="@+id/ivOverlayThumb"
+        android:layout_width="54dp"
+        android:layout_height="54dp"
+        android:background="#1E293B"
+        android:scaleType="centerCrop" />
+
+    <LinearLayout
+        android:layout_width="0dp"
+        android:layout_height="wrap_content"
+        android:layout_marginHorizontal="10dp"
+        android:layout_weight="1"
+        android:orientation="vertical">
+
+        <TextView
+            android:id="@+id/tvOverlayTitle"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:ellipsize="end"
+            android:maxLines="1"
+            android:text="صورة شرح #١"
+            android:textColor="@color/text_primary"
+            android:textSize="13sp"
+            android:textStyle="bold" />
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="تظهر عند (ث):"
+                android:textColor="@color/text_secondary"
+                android:textSize="11sp" />
+
+            <EditText
+                android:id="@+id/etStartSec"
+                android:layout_width="48dp"
+                android:layout_height="34dp"
+                android:layout_marginStart="4dp"
+                android:background="#080B14"
+                android:gravity="center"
+                android:inputType="numberDecimal"
+                android:text="3.0"
+                android:textColor="@color/accent_cyan"
+                android:textSize="12sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="8dp"
+                android:text="المدة (ث):"
+                android:textColor="@color/text_secondary"
+                android:textSize="11sp" />
+
+            <EditText
+                android:id="@+id/etDurationSec"
+                android:layout_width="46dp"
+                android:layout_height="34dp"
+                android:layout_marginStart="4dp"
+                android:background="#080B14"
+                android:gravity="center"
+                android:inputType="numberDecimal"
+                android:text="2.5"
+                android:textColor="@color/accent_gold"
+                android:textSize="12sp"
+                android:textStyle="bold" />
+        </LinearLayout>
+    </LinearLayout>
+
+    <Button
+        android:id="@+id/btnRemoveOverlayImage"
+        android:layout_width="54dp"
+        android:layout_height="38dp"
+        android:backgroundTint="#2A121E"
+        android:padding="0dp"
+        android:text="حذف"
+        android:textColor="@color/accent_pink"
+        android:textSize="11sp"
+        android:textStyle="bold" />
+
+</LinearLayout>
