@@ -5,11 +5,11 @@ import android.net.Uri
 
 enum class HookType(val id: Int, val emoji: String, val titleAr: String, val subtitleAr: String) {
     THUNDER(0, "⚡", "هوك الرعد والبرق", "صواعق + وميض خاطف"),
-    CLOUD(1, "☁️", "هوك السحابة والضباب", "انقشاع سحب سينمائي"),
-    FIRE_SHOCKWAVE(2, "🔥", "هوك الموجة النارية", "انفجار حلقي + شرار"),
-    CYBER_GLITCH(3, "👾", "هوك الجليتش الرقمي", "تقطيع ألوان RGB"),
-    CINEMA_SCOPE(4, "🎬", "هوك الزوم السينمائي", "فتح كادر + بانر بارز"),
-    NEON_HUD(5, "💠", "هوك إطار النيون", "إطار متوهج + نبض")
+    CLOUD(1, "☁️", "هوك السحابة والضباب", "انقشاع سحب علوي"),
+    FIRE_SHOCKWAVE(2, "🔥", "هوك الموجة النارية", "توهج ذهبي خلف العنوان"),
+    CYBER_GLITCH(3, "👾", "هوك الجليتش الرقمي", "إطارات نيون رقمية"),
+    CINEMA_SCOPE(4, "🎬", "هوك الزوم السينمائي", "كادر سينمائي احترافي"),
+    NEON_HUD(5, "💠", "هوك إطار النيون", "زوايا متوهجة + نبض")
 }
 
 data class StyledWord(
@@ -50,6 +50,8 @@ data class MontageConfig(
     val hookHeadline: String,
     val autoJumpCutEnabled: Boolean,
     val jumpCutClips: List<JumpCutClip>,
+    val noiseReductionEnabled: Boolean,
+    val cathedralReverbEnabled: Boolean,
     val captionsEnabled: Boolean,
     val smartHighlightEnabled: Boolean,
     val captions: List<CaptionSegment>,
@@ -57,6 +59,6 @@ data class MontageConfig(
     val transitionIndex: Int,         // 0: Flash Zoom Punch, 1: Glitch Cut, 2: Cinema Wipe, 3: Smooth Fade
     val sfxIndex: Int,                // 0: Whoosh, 1: Bass Impact, 2: Glitch Zap, 3: Pop Chime, 4: Mute
     val transitionTimestampsMs: List<Long>,
-    val imageLayoutModeIndex: Int,    // 0: Top Explainer Card, 1: Full-Width B-Roll, 2: Corner PiP
+    val imageLayoutModeIndex: Int,    // 0: Top Showcase Card, 1: Full-Screen B-Roll, 2: Floating Corner Card
     val overlayImages: List<PreparedOverlayImage>
 )

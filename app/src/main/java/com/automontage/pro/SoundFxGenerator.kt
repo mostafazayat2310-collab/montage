@@ -41,7 +41,57 @@ object SoundFxGenerator {
         if (sfxIndex == 4) return
         val pcm = generateSfxPcm(sfxIndex)
         if (pcm.isEmpty()) return
-        val wavFile = File(context.cacheDir, "preview_sfx_$sfxIndex.wav")
+        playPcmAsWav(context, pcm, "preview_sfx_$sfxIndex.wav")
+    }
+
+    fun previewVocalDspDemo(
+        context: Context,
+        noiseReductionEnabled: Boolean,
+        cathedralReverbEnabled: Boolean
+    ) {
+        val durationSec = 2.6
+        val totalSamples = (SAMPLE_RATE * durationSec).toInt()
+        val raw = ShortArray(totalSamples)
+        val rng = Random(101)
+        var phase = 0.0
+
+        for (i in 0 until totalSamples) {
+            val t = i.toDouble() / SAMPLE_RATE
+            val pitch = when {
+                t < 0.55 -> 196.0
+                t < 1.15 -> 220.0
+                t < 1.65 -> 246.94
+                else -> 0.0
+            }
+            val voiceEnv = if (pitch > 0.0) {
+                val localT = (t % 0.55) / 0.55
+                sin(PI * localT.coerceIn(0.0, 1.0))
+            } else {
+                0.0
+            }
+            if (pitch > 0.0) {
+                phase += 2.0 * PI * pitch / SAMPLE_RATE
+            }
+            val harmonicVoice = if (pitch > 0.0) {
+                (sin(phase) * 0.65 + sin(phase * 2.0) * 0.25 + sin(phase * 3.0) * 0.10) * voiceEnv * 15000.0
+            } else {
+                0.0
+            }
+            val backgroundNoise = rng.nextDouble(-1200.0, 1200.0)
+            raw[i] = (harmonicVoice + backgroundNoise).toInt().coerceIn(-32767, 32767).toShort()
+        }
+
+        val processed = SfxMixerAudioProcessor.processSingleBlockForPreview(
+            inputMono = raw,
+            sampleRate = SAMPLE_RATE,
+            noiseReductionEnabled = noiseReductionEnabled,
+            cathedralReverbEnabled = cathedralReverbEnabled
+        )
+        playPcmAsWav(context, processed, "preview_vocal_dsp.wav")
+    }
+
+    private fun playPcmAsWav(context: Context, pcm: ShortArray, fileName: String) {
+        val wavFile = File(context.cacheDir, fileName)
         writeWavFile(wavFile, pcm, SAMPLE_RATE)
         try {
             val mp = MediaPlayer()

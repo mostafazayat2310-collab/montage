@@ -157,15 +157,18 @@ object VoiceCaptionAnalyzer {
 
     fun buildJumpCutClips(
         speechIntervalsMs: List<Pair<Long, Long>>,
-        totalDurationMs: Long
+        totalDurationMs: Long,
+        preserveReverbTail: Boolean = false
     ): List<JumpCutClip> {
         if (speechIntervalsMs.isEmpty()) {
             return listOf(JumpCutClip(0L, totalDurationMs, 0L, totalDurationMs))
         }
 
+        val endPadMs = if (preserveReverbTail) 420L else 140L
+
         val padded = speechIntervalsMs.map { (s, e) ->
             val start = (s - 110L).coerceAtLeast(0L)
-            val end = (e + 140L).coerceAtMost(totalDurationMs)
+            val end = (e + endPadMs).coerceAtMost(totalDurationMs)
             Pair(start, end.coerceAtLeast(start + 450L).coerceAtMost(totalDurationMs))
         }.sortedBy { it.first }
 

@@ -43,7 +43,7 @@
                 <TextView
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:text="قص الصمت التلقائي • تلوين الكلمات المهمة • هوكات ذكية"
+                    android:text="كابشن تلقائي • عزل النويز • ريفرب الكنيسة • هوك احترافي"
                     android:textColor="@color/text_secondary"
                     android:textSize="11sp" />
             </LinearLayout>
@@ -103,7 +103,7 @@
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
                         android:layout_marginTop="4dp"
-                        android:text="اضغط لاختيار فيديو وتحليل موجات الصوت والصمت"
+                        android:text="اضغط لاختيار فيديو وتحليل الصوت وتفريغ الكلام تلقائياً"
                         android:textColor="@color/text_secondary"
                         android:textSize="11sp" />
 
@@ -162,7 +162,123 @@
             </LinearLayout>
         </LinearLayout>
 
-        <!-- Step 2: 6 Visual Hooks + AI Hook Idea Suggester -->
+        <!-- Step 2: Audio Studio (Noise Reduction + Cathedral Reverb for Quran & Anasheed) -->
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:background="@drawable/bg_studio_card"
+            android:orientation="vertical"
+            android:padding="14dp">
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:gravity="center_vertical"
+                android:orientation="horizontal">
+
+                <TextView
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:text="٢. هندسة الصوت: إزالة النويز وريفرب الكنيسة"
+                    android:textColor="@color/accent_green"
+                    android:textSize="14sp"
+                    android:textStyle="bold" />
+
+                <Button
+                    android:id="@+id/btnPreviewAudioFx"
+                    android:layout_width="wrap_content"
+                    android:layout_height="36dp"
+                    android:backgroundTint="#1E293B"
+                    android:text="🎧 تجربة الفلتر"
+                    android:textColor="@color/accent_cyan"
+                    android:textSize="11sp"
+                    android:textStyle="bold" />
+            </LinearLayout>
+
+            <!-- Noise Reduction Toggle -->
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="10dp"
+                android:background="@drawable/bg_hook_normal"
+                android:gravity="center_vertical"
+                android:orientation="horizontal"
+                android:padding="10dp">
+
+                <LinearLayout
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:orientation="vertical">
+
+                    <TextView
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="🔇 إزالة النويز والدوشة من الخلفية (Noise)"
+                        android:textColor="@color/accent_cyan"
+                        android:textSize="13sp"
+                        android:textStyle="bold" />
+
+                    <TextView
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="2dp"
+                        android:text="يعزل صوت الهواء والوش والدوشة المحيطة ويصفّي نبرة الصوت"
+                        android:textColor="@color/text_secondary"
+                        android:textSize="11sp" />
+                </LinearLayout>
+
+                <Switch
+                    android:id="@+id/switchNoiseReduction"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:checked="true" />
+            </LinearLayout>
+
+            <!-- Cathedral Reverb Toggle for Quran & Anasheed -->
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:background="@drawable/bg_hook_normal"
+                android:gravity="center_vertical"
+                android:orientation="horizontal"
+                android:padding="10dp">
+
+                <LinearLayout
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:orientation="vertical">
+
+                    <TextView
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="🕌 ريفرب الكنيسة للقرآن والإنشاد (Cathedral Reverb)"
+                        android:textColor="@color/accent_gold"
+                        android:textSize="13sp"
+                        android:textStyle="bold" />
+
+                    <TextView
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="2dp"
+                        android:text="يضيف صدى صوتي واسع وعميق ناعم مناسب لتلاوة القرآن والإنشاد"
+                        android:textColor="@color/text_secondary"
+                        android:textSize="11sp" />
+                </LinearLayout>
+
+                <Switch
+                    android:id="@+id/switchCathedralReverb"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:checked="false" />
+            </LinearLayout>
+        </LinearLayout>
+
+        <!-- Step 3: 6 Visual Hooks + AI Hook Idea Suggester -->
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
@@ -186,7 +302,7 @@
                     <TextView
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
-                        android:text="٢. الهوك الافتتاحي واقتراحات الذكاء الاصطناعي"
+                        android:text="٣. الهوك الافتتاحي أعلى الشاشة (بدون تغطية الوجه)"
                         android:textColor="@color/accent_gold"
                         android:textSize="14sp"
                         android:textStyle="bold" />
@@ -195,7 +311,7 @@
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
                         android:layout_marginTop="2dp"
-                        android:text="يظهر في أول ٣ ثوانٍ لجذب الانتباه مع مؤثر بصري وصوتي"
+                        android:text="بطاقة احترافية متعددة السطور في أعلى الشاشة في أول ٣ ثوانٍ"
                         android:textColor="@color/text_secondary"
                         android:textSize="11sp" />
                 </LinearLayout>
@@ -231,7 +347,7 @@
                 android:nestedScrollingEnabled="false" />
         </LinearLayout>
 
-        <!-- Step 3: Explanatory Overlay Images -->
+        <!-- Step 4: Explanatory Overlay Images -->
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
@@ -255,7 +371,7 @@
                     <TextView
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
-                        android:text="٣. إضافة صور شرح وتوضيح على الفيديو"
+                        android:text="٤. صور الشرح والتوضيح الاحترافية"
                         android:textColor="@color/accent_purple"
                         android:textSize="14sp"
                         android:textStyle="bold" />
@@ -264,7 +380,7 @@
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
                         android:layout_marginTop="2dp"
-                        android:text="أضف لقطات شاشة أو صور توضيحية وحدد ثانية ظهورها ومدتها"
+                        android:text="تظهر بوضوح كبير وحركة زوم ناعمة بدون تغطية الوجه"
                         android:textColor="@color/text_secondary"
                         android:textSize="11sp" />
                 </LinearLayout>
@@ -316,7 +432,7 @@
                 android:nestedScrollingEnabled="false" />
         </LinearLayout>
 
-        <!-- Step 4: Voice-Synced Auto Captions + Smart Keyword Highlighting -->
+        <!-- Step 5: Voice-Synced Auto Captions + Automatic Video Audio Transcription -->
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
@@ -335,7 +451,7 @@
                     android:layout_width="0dp"
                     android:layout_height="wrap_content"
                     android:layout_weight="1"
-                    android:text="٤. الكابشن الصوتي وتلوين الكلمات المهمة"
+                    android:text="٥. الكابشن التلقائي من صوت الفيديو"
                     android:textColor="@color/accent_green"
                     android:textSize="14sp"
                     android:textStyle="bold" />
@@ -377,7 +493,7 @@
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="6dp"
-                android:text="يتم رصد أماكن الكلام ومزامنة الكابشن تلقائياً حتى بعد قص الصمت"
+                android:text="يتم استخراج كلام الفيديو تلقائياً فور اختيار الفيديو ومزامنته مع الصوت"
                 android:textColor="@color/text_secondary"
                 android:textSize="11sp" />
 
@@ -388,13 +504,25 @@
                 android:orientation="horizontal">
 
                 <Button
+                    android:id="@+id/btnAutoExtractSpeech"
+                    android:layout_width="0dp"
+                    android:layout_height="40dp"
+                    android:layout_marginEnd="4dp"
+                    android:layout_weight="1"
+                    android:backgroundTint="#132A2E"
+                    android:text="🤖 تفريغ الفيديو"
+                    android:textColor="@color/accent_green"
+                    android:textSize="11sp"
+                    android:textStyle="bold" />
+
+                <Button
                     android:id="@+id/btnTranscribeVoice"
                     android:layout_width="0dp"
                     android:layout_height="40dp"
-                    android:layout_marginEnd="6dp"
+                    android:layout_marginHorizontal="4dp"
                     android:layout_weight="1"
                     android:backgroundTint="#1E293B"
-                    android:text="🎙️ تفريغ صوتي بالمايك"
+                    android:text="🎙️ بالمايك"
                     android:textColor="@color/accent_cyan"
                     android:textSize="11sp"
                     android:textStyle="bold" />
@@ -403,11 +531,11 @@
                     android:id="@+id/btnAutoSyncScript"
                     android:layout_width="0dp"
                     android:layout_height="40dp"
-                    android:layout_marginStart="6dp"
+                    android:layout_marginStart="4dp"
                     android:layout_weight="1"
                     android:backgroundTint="#1E293B"
-                    android:text="⚡ معاينة الكلمات الملوّنة"
-                    android:textColor="@color/accent_green"
+                    android:text="⚡ معاينة"
+                    android:textColor="@color/accent_gold"
                     android:textSize="11sp"
                     android:textStyle="bold" />
             </LinearLayout>
@@ -415,11 +543,11 @@
             <EditText
                 android:id="@+id/etCaptionScript"
                 android:layout_width="match_parent"
-                android:layout_height="90dp"
+                android:layout_height="96dp"
                 android:layout_marginTop="8dp"
                 android:background="@drawable/bg_hook_normal"
                 android:gravity="top|start"
-                android:hint="اكتب أو الصق كلام الفيديو هنا، وسيقوم الذكاء الاصطناعي بتلوين الأرقام والكلمات المهمة ومزامنتها..."
+                android:hint="سيظهر هنا كلام الفيديو تلقائياً بعد اختياره، ويمكنك تعديله أو لصق السكريبت..."
                 android:inputType="textMultiLine"
                 android:padding="10dp"
                 android:textColor="@color/text_primary"
@@ -427,7 +555,7 @@
                 android:textSize="12sp" />
         </LinearLayout>
 
-        <!-- Step 5: Zoom In/Out, Visual Transitions & Sound Effects -->
+        <!-- Step 6: Zoom In/Out, Visual Transitions & Sound Effects -->
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
@@ -439,7 +567,7 @@
             <TextView
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:text="٥. الزوم والانتقالات والمؤثرات الصوتية"
+                android:text="٦. الزوم والانتقالات والمؤثرات الصوتية"
                 android:textColor="@color/accent_pink"
                 android:textSize="14sp"
                 android:textStyle="bold" />
@@ -515,7 +643,7 @@
             </LinearLayout>
         </LinearLayout>
 
-        <!-- Step 6: Export / Render Button -->
+        <!-- Step 7: Export / Render Button -->
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"

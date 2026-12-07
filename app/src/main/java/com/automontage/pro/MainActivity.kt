@@ -45,6 +45,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var tvVideoSpecs: TextView
     private lateinit var switchAutoJumpCut: Switch
     private lateinit var tvJumpCutSavings: TextView
+    private lateinit var switchNoiseReduction: Switch
+    private lateinit var switchCathedralReverb: Switch
     private lateinit var etHookTitle: EditText
     private lateinit var spinnerImageLayoutMode: Spinner
     private lateinit var tvNoImagesHint: TextView
@@ -105,6 +107,8 @@ class MainActivity : AppCompatActivity() {
         tvVideoSpecs = findViewById(R.id.tvVideoSpecs)
         switchAutoJumpCut = findViewById(R.id.switchAutoJumpCut)
         tvJumpCutSavings = findViewById(R.id.tvJumpCutSavings)
+        switchNoiseReduction = findViewById(R.id.switchNoiseReduction)
+        switchCathedralReverb = findViewById(R.id.switchCathedralReverb)
         etHookTitle = findViewById(R.id.etHookTitle)
         spinnerImageLayoutMode = findViewById(R.id.spinnerImageLayoutMode)
         tvNoImagesHint = findViewById(R.id.tvNoImagesHint)
@@ -171,9 +175,9 @@ class MainActivity : AppCompatActivity() {
 
     private fun setupSpinners() {
         val imageLayoutOptions = listOf(
-            "بطاقة شرح علوية أنيقة (Top Explainer Card)",
-            "عرض كبير في المنتصف مع خلفية داكنة (Full B-Roll)",
-            "صورة داخل صورة في الزاوية (Corner PiP)"
+            "بطاقة شرح كبيرة أعلى الشاشة (بدون تغطية الوجه)",
+            "عرض كامل بملء الشاشة مع خلفية داكنة (Full B-Roll)",
+            "بطاقة عائمة في الزاوية العلوية (Corner Card)"
         )
         spinnerImageLayoutMode.adapter = ArrayAdapter(
             this,
@@ -224,12 +228,42 @@ class MainActivity : AppCompatActivity() {
             pickVideoLauncher.launch("video/*")
         }
 
+        findViewById<Button>(R.id.btnPreviewAudioFx).setOnClickListener {
+            SoundFxGenerator.previewVocalDspDemo(
+                context = this,
+                noiseReductionEnabled = switchNoiseReduction.isChecked,
+                cathedralReverbEnabled = switchCathedralReverb.isChecked
+            )
+            Toast.makeText(this, "🎧 جاري تشغيل عينة الصوت بالفلتر المحدد", Toast.LENGTH_SHORT).show()
+        }
+
+        switchCathedralReverb.setOnCheckedChangeListener { _, isChecked ->
+            if (isChecked) {
+                spinnerSfx.setSelection(4)
+                Toast.makeText(
+                    this,
+                    "🕌 تم تفعيل ريفرب الكنيسة وكتم المؤثرات الجانبية لتناسب القرآن والإنشاد",
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+            recalculateJumpCuts()
+        }
+
         findViewById<Button>(R.id.btnSuggestHooks).setOnClickListener {
             showAiHookSuggestionsDialog()
         }
 
         findViewById<Button>(R.id.btnAddOverlayImage).setOnClickListener {
             pickOverlayImageLauncher.launch("image/*")
+        }
+
+        findViewById<Button>(R.id.btnAutoExtractSpeech).setOnClickListener {
+            val uri = selectedVideoUri
+            if (uri == null) {
+                Toast.makeText(this, "اختر الفيديو أولاً لتفريغ كلامه تلقائياً", Toast.LENGTH_SHORT).show()
+            } else {
+                runAutoVideoTranscription(uri)
+            }
         }
 
         findViewById<Button>(R.id.btnTranscribeVoice).setOnClickListener {
@@ -245,7 +279,23 @@ class MainActivity : AppCompatActivity() {
         }
 
         btnExportVideo.setOnClickListener {
-            startVideoRender()
+            checkAndStartVideoRender()
+        }
+    }
+
+    private fun runAutoVideoTranscription(uri: Uri) {
+        tvVoiceSegmentsStatus.text = "⏳ جاري استخراج الكلام من صوت الفيديو تلقائياً..."
+        uiScope.launch {
+            val transcript = VideoAutoTranscriber.transcribeVideoAudio(this@MainActivity, uri, "ar-EG")
+            if (!transcript.isNullOrBlank()) {
+                etCaptionScript.setText(transcript)
+                tvVoiceSegmentsStatus.text =
+                    "✅ تم تفريغ كلام الفيديو تلقائياً! الكابشن جاهز للمزامنة والتلوين"
+                Toast.makeText(this@MainActivity, "✅ تم استخراج نص الفيديو تلقائياً!", Toast.LENGTH_SHORT).show()
+            } else {
+                tvVoiceSegmentsStatus.text =
+                    "⚠️ تعذر التفريغ التلقائي، يمكنك الضغط على (بالمايك) أو لصق النص يدوياً"
+            }
         }
     }
 
@@ -265,7 +315,7 @@ class MainActivity : AppCompatActivity() {
     private fun previewSmartColoredCaptions() {
         val script = etCaptionScript.text.toString().trim()
         if (script.isEmpty()) {
-            Toast.makeText(this, "اكتب النص أو سجّله بالمايك أولاً", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "اضغط (تفريغ الفيديو) أو اكتب النص أولاً", Toast.LENGTH_SHORT).show()
             return
         }
         val segments = VoiceCaptionAnalyzer.buildAlignedCaptions(
@@ -316,7 +366,7 @@ class MainActivity : AppCompatActivity() {
             uri = uri,
             label = "صورة شرح #$index",
             startSec = defaultStart,
-            durationSec = 2.5f
+            durationSec = 3.0f
         )
         overlayImageItems.add(item)
         overlayImagesAdapter.notifyItemInserted(overlayImageItems.size - 1)
@@ -326,6 +376,24 @@ class MainActivity : AppCompatActivity() {
             "🖼️ تم إضافة صورة شرح (تظهر عند الثانية ${String.format("%.1f", defaultStart)})",
             Toast.LENGTH_SHORT
         ).show()
+    }
+
+    private fun recalculateJumpCuts() {
+        if (selectedVideoUri == null) return
+        computedJumpCutClips = VoiceCaptionAnalyzer.buildJumpCutClips(
+            speechIntervalsMs = detectedSpeechIntervals,
+            totalDurationMs = videoDurationMs,
+            preserveReverbTail = switchCathedralReverb.isChecked
+        )
+        val origSec = videoDurationMs / 1000.0
+        val newSec = (computedJumpCutClips.lastOrNull()?.outputEndMs ?: videoDurationMs) / 1000.0
+        val savedSec = (origSec - newSec).coerceAtLeast(0.0)
+        tvJumpCutSavings.text = String.format(
+            "✅ تم رصد %d لقطة كلام • سيوفر قص الصمت %.1f ثانية (المدة الصافية %.1f ث)",
+            computedJumpCutClips.size,
+            savedSec,
+            newSec
+        )
     }
 
     private fun onVideoSelected(uri: Uri) {
@@ -357,29 +425,19 @@ class MainActivity : AppCompatActivity() {
             videoWidth = analysis.width
             videoHeight = analysis.height
             detectedSpeechIntervals = analysis.speechIntervalsMs
-            computedJumpCutClips = VoiceCaptionAnalyzer.buildJumpCutClips(
-                detectedSpeechIntervals,
-                videoDurationMs
-            )
 
             val origSec = videoDurationMs / 1000.0
-            val newSec = (computedJumpCutClips.lastOrNull()?.outputEndMs ?: videoDurationMs) / 1000.0
-            val savedSec = (origSec - newSec).coerceAtLeast(0.0)
-
             tvVideoSpecs.text = String.format(
                 "المدة الأصلية: %.1f ث • الأبعاد: %dx%d",
                 origSec,
                 videoWidth,
                 videoHeight
             )
-            tvJumpCutSavings.text = String.format(
-                "✅ تم رصد %d لقطة كلام • سيوفر قص الصمت %.1f ثانية (المدة الصافية %.1f ث)",
-                computedJumpCutClips.size,
-                savedSec,
-                newSec
-            )
-            tvVoiceSegmentsStatus.text =
-                "✅ جاهز لمزامنة الكابشن الملون والانتقالات مع نبرات الكلام"
+            recalculateJumpCuts()
+
+            if (switchCaptions.isChecked) {
+                runAutoVideoTranscription(uri)
+            }
         }
     }
 
@@ -429,23 +487,42 @@ class MainActivity : AppCompatActivity() {
         speechRecognizer?.startListening(intent)
     }
 
-    private fun startVideoRender() {
+    private fun checkAndStartVideoRender() {
         val uri = selectedVideoUri
         if (uri == null) {
             Toast.makeText(this, "اختر الفيديو أولاً قبل بدء المونتاج!", Toast.LENGTH_SHORT).show()
             return
         }
 
+        val script = etCaptionScript.text.toString().trim()
+        if (switchCaptions.isChecked && script.isEmpty()) {
+            AlertDialog.Builder(this)
+                .setTitle("📝 خانة نص الكابشن فارغة")
+                .setMessage("لم يتم إدخال نص للكابشن بعد. هل تريد محاولة تفريغ صوت الفيديو تلقائياً الآن أم المتابعة بدون كابشن؟")
+                .setPositiveButton("🤖 تفريغ صوت الفيديو") { _, _ ->
+                    runAutoVideoTranscription(uri)
+                }
+                .setNegativeButton("متابعة بدون كابشن") { _, _ ->
+                    executeVideoRender(uri)
+                }
+                .show()
+            return
+        }
+
+        executeVideoRender(uri)
+    }
+
+    private fun executeVideoRender(uri: Uri) {
         btnExportVideo.isEnabled = false
         progressRender.visibility = View.VISIBLE
         progressRender.isIndeterminate = true
-        tvRenderStatus.text = "⏳ جاري قص الصمت ودمج الهوك والصور والكابشن الملون..."
+        tvRenderStatus.text = "⏳ جاري معالجة الصوت وإزالة النويز ودمج المونتاج..."
 
         uiScope.launch {
             val preparedOverlays = withContext(Dispatchers.IO) {
                 val list = mutableListOf<PreparedOverlayImage>()
                 for (item in overlayImageItems) {
-                    val bmp = VideoMontageEngine.decodeSampledOverlayBitmap(this@MainActivity, item.uri, 900)
+                    val bmp = VideoMontageEngine.decodeSampledOverlayBitmap(this@MainActivity, item.uri, 1080)
                     if (bmp != null) {
                         val startMs = (item.startSec * 1000f).toLong().coerceAtLeast(0L)
                         val endMs = startMs + (item.durationSec * 1000f).toLong().coerceAtLeast(300L)
@@ -495,6 +572,8 @@ class MainActivity : AppCompatActivity() {
                 hookHeadline = etHookTitle.text.toString(),
                 autoJumpCutEnabled = autoJumpCut,
                 jumpCutClips = clips,
+                noiseReductionEnabled = switchNoiseReduction.isChecked,
+                cathedralReverbEnabled = switchCathedralReverb.isChecked,
                 captionsEnabled = switchCaptions.isChecked,
                 smartHighlightEnabled = switchSmartHighlight.isChecked,
                 captions = captions,
@@ -516,7 +595,7 @@ class MainActivity : AppCompatActivity() {
                 onCompleted = { savedPath ->
                     btnExportVideo.isEnabled = true
                     progressRender.visibility = View.GONE
-                    tvRenderStatus.text = "✅ تم تصدير الفيديو الذكي بنجاح وحفظه في: $savedPath"
+                    tvRenderStatus.text = "✅ تم تصدير الفيديو النهائي وحفظه في: $savedPath"
                     Toast.makeText(this@MainActivity, "🎉 اكتمل المونتاج! الفيديو جاهز في الاستوديو", Toast.LENGTH_LONG).show()
                 },
                 onError = { err ->

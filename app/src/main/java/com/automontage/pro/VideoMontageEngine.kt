@@ -39,7 +39,7 @@ import kotlin.math.sin
 
 object VideoMontageEngine {
 
-    fun decodeSampledOverlayBitmap(context: Context, uri: Uri, maxDim: Int = 900): Bitmap? {
+    fun decodeSampledOverlayBitmap(context: Context, uri: Uri, maxDim: Int = 1080): Bitmap? {
         return try {
             val optsBounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             context.contentResolver.openInputStream(uri)?.use { stream ->
@@ -108,6 +108,8 @@ object VideoMontageEngine {
 
             val audioProcessor = SfxMixerAudioProcessor(
                 clipOffsetMs = clip.outputStartMs,
+                noiseReductionEnabled = config.noiseReductionEnabled,
+                cathedralReverbEnabled = config.cathedralReverbEnabled,
                 hookSfxPcm44k = hookSfx,
                 transitionSfxPcm44k = transSfx,
                 transitionTimestampsMs = allSfxTimestamps
@@ -279,6 +281,10 @@ object VideoMontageEngine {
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
             textAlign = Paint.Align.CENTER
         }
+        private val badgePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            textAlign = Paint.Align.CENTER
+        }
         private val wordPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
             textAlign = Paint.Align.RIGHT
@@ -296,8 +302,8 @@ object VideoMontageEngine {
 
             drawOverlayImages(canvas, timeMs)
 
-            if (timeMs in 0L..2800L) {
-                val hookProgress = (timeMs / 2800f).coerceIn(0f, 1f)
+            if (timeMs in 0L..2900L) {
+                val hookProgress = (timeMs / 2900f).coerceIn(0f, 1f)
                 drawHookEffect(canvas, timeMs, hookProgress)
             }
 
@@ -310,6 +316,10 @@ object VideoMontageEngine {
             return bmp
         }
 
+        /**
+         * Renders explanatory overlay images in a high-clarity, wide showcase frame
+         * completely clear of the speaker's face, with subtle Ken Burns zoom & frosted backdrop.
+         */
         private fun drawOverlayImages(canvas: Canvas, timeMs: Long) {
             val activeImg = config.overlayImages.lastOrNull { timeMs in it.startMs..it.endMs } ?: return
             if (activeImg.bitmap.isRecycled) return
@@ -318,192 +328,273 @@ object VideoMontageEngine {
             val h = height.toFloat()
             val elapsed = (timeMs - activeImg.startMs).coerceAtLeast(0L)
             val remaining = (activeImg.endMs - timeMs).coerceAtLeast(0L)
+            val totalDur = (activeImg.endMs - activeImg.startMs).coerceAtLeast(300L)
 
-            val enterP = (elapsed / 160f).coerceIn(0f, 1f)
-            val exitP = (remaining / 160f).coerceIn(0f, 1f)
+            val enterP = (elapsed / 200f).coerceIn(0f, 1f)
+            val exitP = (remaining / 180f).coerceIn(0f, 1f)
             val alphaFactor = minOf(enterP, exitP)
-            val scaleFactor = 0.86f + 0.14f * enterP
+            val lifeProgress = (elapsed.toFloat() / totalDur.toFloat()).coerceIn(0f, 1f)
+
+            val slideOffsetY = (1f - enterP) * -36f
+            val kenBurnsScale = 1.0f + 0.06f * lifeProgress
 
             val srcW = activeImg.bitmap.width.toFloat().coerceAtLeast(1f)
             val srcH = activeImg.bitmap.height.toFloat().coerceAtLeast(1f)
             val aspect = srcW / srcH
 
-            val targetRect = when (config.imageLayoutModeIndex) {
+            val frameRect = when (config.imageLayoutModeIndex) {
                 1 -> {
+                    // Full-Screen B-Roll Cutaway with dark studio backdrop
                     paint.style = Paint.Style.FILL
-                    paint.color = Color.argb((195 * alphaFactor).toInt(), 6, 10, 18)
+                    paint.color = Color.argb((215 * alphaFactor).toInt(), 6, 10, 18)
                     canvas.drawRect(0f, 0f, w, h, paint)
-
-                    val boxW = w * 0.90f
-                    val boxH = (boxW / aspect).coerceAtMost(h * 0.56f)
-                    val finalW = boxH * aspect
-                    val left = (w - finalW) / 2f
-                    val top = (h * 0.45f) - (boxH / 2f)
-                    RectF(left, top, left + finalW, top + boxH)
+                    RectF(w * 0.05f, h * 0.14f, w * 0.95f, h * 0.72f)
                 }
                 2 -> {
-                    val boxW = w * 0.44f
-                    val boxH = (boxW / aspect).coerceAtMost(h * 0.30f)
-                    val finalW = boxH * aspect
-                    val right = w - 28f
-                    val top = h * 0.12f
-                    RectF(right - finalW, top, right, top + boxH)
+                    // Floating Top-Right Corner Card
+                    RectF(w * 0.44f, h * 0.05f, w * 0.95f, h * 0.33f)
                 }
                 else -> {
-                    val boxW = w * 0.84f
-                    val boxH = (boxW / aspect).coerceAtMost(h * 0.40f)
-                    val finalW = boxH * aspect
-                    val left = (w - finalW) / 2f
-                    val top = h * 0.14f
-                    RectF(left, top, left + finalW, top + boxH)
+                    // Mode 0 (Default): Large Upper Showcase Card above speaker's face
+                    RectF(w * 0.06f, h * 0.045f, w * 0.94f, h * 0.37f)
                 }
             }
 
             canvas.save()
-            canvas.scale(scaleFactor, scaleFactor, targetRect.centerX(), targetRect.centerY())
+            canvas.translate(0f, slideOffsetY)
 
+            // Drop shadow behind showcase card
             paint.style = Paint.Style.FILL
-            paint.color = Color.argb((160 * alphaFactor).toInt(), 0, 0, 0)
+            paint.color = Color.argb((185 * alphaFactor).toInt(), 0, 0, 0)
             val shadowRect = RectF(
-                targetRect.left + 8f,
-                targetRect.top + 12f,
-                targetRect.right + 8f,
-                targetRect.bottom + 12f
+                frameRect.left + 6f,
+                frameRect.top + 12f,
+                frameRect.right + 6f,
+                frameRect.bottom + 12f
             )
-            canvas.drawRoundRect(shadowRect, 24f, 24f, paint)
+            canvas.drawRoundRect(shadowRect, 26f, 26f, paint)
 
+            // Frosted dark glass card container (so narrow screenshots look sleek & framed)
             clipPath.reset()
-            clipPath.addRoundRect(targetRect, 22f, 22f, Path.Direction.CW)
+            clipPath.addRoundRect(frameRect, 24f, 24f, Path.Direction.CW)
             canvas.save()
             canvas.clipPath(clipPath)
+
+            paint.style = Paint.Style.FILL
+            paint.color = Color.argb((240 * alphaFactor).toInt(), 12, 18, 34)
+            canvas.drawRect(frameRect, paint)
+
+            // Fit the image cleanly inside frameRect at full clarity without cropping text
+            val availW = frameRect.width() - 16f
+            val availH = frameRect.height() - 16f
+            val drawW: Float
+            val drawH: Float
+            if (availW / availH > aspect) {
+                drawH = availH
+                drawW = drawH * aspect
+            } else {
+                drawW = availW
+                drawH = drawW / aspect
+            }
+
+            val imgRect = RectF(
+                frameRect.centerX() - drawW / 2f,
+                frameRect.centerY() - drawH / 2f,
+                frameRect.centerX() + drawW / 2f,
+                frameRect.centerY() + drawH / 2f
+            )
+
+            canvas.save()
+            canvas.scale(kenBurnsScale, kenBurnsScale, frameRect.centerX(), frameRect.centerY())
             imgPaint.alpha = (255 * alphaFactor).toInt()
-            canvas.drawBitmap(activeImg.bitmap, null, targetRect, imgPaint)
+            canvas.drawBitmap(activeImg.bitmap, null, imgRect, imgPaint)
             canvas.restore()
 
-            strokePaint.color = Color.argb((240 * alphaFactor).toInt(), 0, 240, 255)
+            canvas.restore()
+
+            // Crisp neon cyan + gold accent border around the showcase card
+            strokePaint.color = Color.argb((245 * alphaFactor).toInt(), 0, 240, 255)
             strokePaint.strokeWidth = 4.5f
-            canvas.drawRoundRect(targetRect, 22f, 22f, strokePaint)
+            canvas.drawRoundRect(frameRect, 24f, 24f, strokePaint)
 
             canvas.restore()
         }
 
+        /**
+         * Renders non-obstructive visual hooks framing the screen edges and a clean,
+         * auto-wrapped multi-line headline pill in the top safe zone above the speaker's head.
+         */
         private fun drawHookEffect(canvas: Canvas, timeMs: Long, p: Float) {
             val w = width.toFloat()
             val h = height.toFloat()
-            val fadeOut = if (p > 0.75f) (1f - (p - 0.75f) / 0.25f).coerceIn(0f, 1f) else 1f
+            val fadeOut = if (p > 0.78f) (1f - (p - 0.78f) / 0.22f).coerceIn(0f, 1f) else 1f
             val alpha = (255 * fadeOut).toInt()
 
             when (config.hookType) {
                 HookType.THUNDER -> {
-                    if (timeMs < 220L || (timeMs in 420L..540L)) {
+                    if (timeMs < 160L) {
                         paint.style = Paint.Style.FILL
-                        paint.color = Color.argb(110, 180, 245, 255)
+                        paint.color = Color.argb(85, 180, 245, 255)
                         canvas.drawRect(0f, 0f, w, h, paint)
                     }
                     strokePaint.color = Color.argb(alpha, 0, 240, 255)
-                    strokePaint.strokeWidth = 9f
-                    val bolt = Path().apply {
-                        moveTo(w * 0.62f, 0f)
-                        lineTo(w * 0.44f, h * 0.22f)
-                        lineTo(w * 0.56f, h * 0.25f)
-                        lineTo(w * 0.36f, h * 0.52f)
-                        lineTo(w * 0.48f, h * 0.54f)
-                        lineTo(w * 0.28f, h * 0.80f)
+                    strokePaint.strokeWidth = 7f
+                    val leftBolt = Path().apply {
+                        moveTo(w * 0.14f, 0f)
+                        lineTo(w * 0.06f, h * 0.14f)
+                        lineTo(w * 0.13f, h * 0.16f)
+                        lineTo(w * 0.05f, h * 0.30f)
                     }
-                    canvas.drawPath(bolt, strokePaint)
-                    strokePaint.color = Color.argb(alpha, 255, 255, 255)
-                    strokePaint.strokeWidth = 4f
-                    canvas.drawPath(bolt, strokePaint)
+                    val rightBolt = Path().apply {
+                        moveTo(w * 0.86f, 0f)
+                        lineTo(w * 0.94f, h * 0.14f)
+                        lineTo(w * 0.87f, h * 0.16f)
+                        lineTo(w * 0.95f, h * 0.30f)
+                    }
+                    canvas.drawPath(leftBolt, strokePaint)
+                    canvas.drawPath(rightBolt, strokePaint)
                 }
 
                 HookType.CLOUD -> {
-                    val spread = p * w * 0.65f
+                    val spread = p * w * 0.55f
                     paint.style = Paint.Style.FILL
-                    paint.color = Color.argb((220 * fadeOut).toInt(), 235, 244, 255)
-                    canvas.drawCircle(w * 0.28f - spread, h * 0.25f, w * 0.34f, paint)
-                    canvas.drawCircle(w * 0.72f + spread, h * 0.28f, w * 0.36f, paint)
-                    canvas.drawCircle(w * 0.22f - spread, h * 0.55f, w * 0.38f, paint)
-                    canvas.drawCircle(w * 0.78f + spread, h * 0.58f, w * 0.38f, paint)
-                    canvas.drawCircle(w * 0.50f, h * 0.14f - spread * 0.5f, w * 0.42f, paint)
+                    paint.color = Color.argb((190 * fadeOut).toInt(), 230, 242, 255)
+                    canvas.drawCircle(w * 0.15f - spread, h * 0.08f, w * 0.28f, paint)
+                    canvas.drawCircle(w * 0.85f + spread, h * 0.08f, w * 0.28f, paint)
+                    canvas.drawCircle(w * 0.50f, h * 0.02f - spread * 0.4f, w * 0.36f, paint)
                 }
 
                 HookType.FIRE_SHOCKWAVE -> {
-                    val radius = (0.15f + p * 0.85f) * (w * 0.75f)
-                    strokePaint.color = Color.argb(alpha, 255, 90, 0)
-                    strokePaint.strokeWidth = 24f * (1f - p * 0.6f)
-                    canvas.drawCircle(w / 2f, h / 2f, radius, strokePaint)
-                    strokePaint.color = Color.argb(alpha, 255, 214, 10)
-                    strokePaint.strokeWidth = 8f
-                    canvas.drawCircle(w / 2f, h / 2f, radius * 0.92f, strokePaint)
+                    val pulse = 0.85f + 0.15f * sin(p * 14.0).toFloat()
+                    strokePaint.color = Color.argb((235 * fadeOut * pulse).toInt(), 255, 110, 0)
+                    strokePaint.strokeWidth = 10f
+                    canvas.drawRoundRect(RectF(14f, 14f, w - 14f, h - 14f), 32f, 32f, strokePaint)
+                    strokePaint.color = Color.argb((200 * fadeOut).toInt(), 255, 214, 10)
+                    strokePaint.strokeWidth = 4f
+                    canvas.drawRoundRect(RectF(26f, 26f, w - 26f, h - 26f), 26f, 26f, strokePaint)
                 }
 
                 HookType.CYBER_GLITCH -> {
                     paint.style = Paint.Style.FILL
-                    val sliceH = h / 14f
-                    for (i in 0..6) {
-                        val y = ((i * 2.1f + p * 9f) % 13f) * sliceH
-                        paint.color = if (i % 2 == 0) {
-                            Color.argb((140 * fadeOut).toInt(), 255, 42, 109)
-                        } else {
-                            Color.argb((140 * fadeOut).toInt(), 0, 240, 255)
-                        }
-                        val offset = sin((p * 20f + i).toDouble()).toFloat() * 45f
-                        canvas.drawRect(offset, y, w + offset, y + sliceH * 0.55f, paint)
-                    }
+                    val offset = sin((p * 24f).toDouble()).toFloat() * 26f
+                    paint.color = Color.argb((180 * fadeOut).toInt(), 0, 240, 255)
+                    canvas.drawRect(0f, 0f, w * 0.65f + offset, 14f, paint)
+                    paint.color = Color.argb((180 * fadeOut).toInt(), 255, 42, 109)
+                    canvas.drawRect(w * 0.35f + offset, h - 14f, w, h, paint)
                 }
 
                 HookType.CINEMA_SCOPE -> {
-                    val barHeight = (h * 0.16f) * (1f - p * 0.45f)
+                    val barHeight = (h * 0.075f) * (1f - p * 0.35f)
                     paint.style = Paint.Style.FILL
-                    paint.color = Color.argb((235 * fadeOut).toInt(), 5, 8, 15)
+                    paint.color = Color.argb((230 * fadeOut).toInt(), 5, 8, 15)
                     canvas.drawRect(0f, 0f, w, barHeight, paint)
                     canvas.drawRect(0f, h - barHeight, w, h, paint)
                 }
 
                 HookType.NEON_HUD -> {
-                    val pulse = 0.75f + 0.25f * sin(p * 18.0).toFloat()
-                    strokePaint.color = Color.argb((255 * fadeOut * pulse).toInt(), 0, 240, 255)
-                    strokePaint.strokeWidth = 10f
-                    canvas.drawRoundRect(RectF(24f, 24f, w - 24f, h - 24f), 36f, 36f, strokePaint)
-                    strokePaint.color = Color.argb((220 * fadeOut).toInt(), 255, 42, 109)
-                    strokePaint.strokeWidth = 5f
-                    canvas.drawRoundRect(RectF(42f, 42f, w - 42f, h - 42f), 28f, 28f, strokePaint)
+                    val pulse = 0.78f + 0.22f * sin(p * 16.0).toFloat()
+                    strokePaint.color = Color.argb((245 * fadeOut * pulse).toInt(), 0, 240, 255)
+                    strokePaint.strokeWidth = 8f
+                    val corner = 64f
+                    // Top-left bracket
+                    canvas.drawLine(24f, 24f, 24f + corner, 24f, strokePaint)
+                    canvas.drawLine(24f, 24f, 24f, 24f + corner, strokePaint)
+                    // Top-right bracket
+                    canvas.drawLine(w - 24f, 24f, w - 24f - corner, 24f, strokePaint)
+                    canvas.drawLine(w - 24f, 24f, w - 24f, 24f + corner, strokePaint)
+                    // Bottom-left bracket
+                    canvas.drawLine(24f, h - 24f, 24f + corner, h - 24f, strokePaint)
+                    canvas.drawLine(24f, h - 24f, 24f, h - 24f - corner, strokePaint)
+                    // Bottom-right bracket
+                    canvas.drawLine(w - 24f, h - 24f, w - 24f - corner, h - 24f, strokePaint)
+                    canvas.drawLine(w - 24f, h - 24f, w - 24f, h - 24f - corner, strokePaint)
                 }
             }
 
             val headline = config.hookHeadline.trim()
             if (headline.isNotEmpty()) {
-                val scalePop = if (p < 0.12f) (0.6f + (p / 0.12f) * 0.45f) else 1.0f
-                canvas.save()
-                canvas.scale(scalePop, scalePop, w / 2f, h * 0.22f)
+                val scalePop = if (p < 0.09f) (0.72f + (p / 0.09f) * 0.30f) else 1.0f
+                val maxBoxW = w * 0.88f
+                val horizontalPad = 34f
+                val maxTextW = maxBoxW - (horizontalPad * 2f)
 
-                textPaint.textSize = w * 0.060f
-                val textWidth = textPaint.measureText(headline).coerceAtMost(w * 0.86f)
+                textPaint.textSize = w * 0.050f
+                val lines = wrapTextLines(headline, textPaint, maxTextW, maxLines = 2)
+                val lineHeight = textPaint.textSize * 1.32f
+                val widestLine = lines.maxOfOrNull { textPaint.measureText(it) } ?: (w * 0.4f)
+
+                val boxW = (widestLine + horizontalPad * 2f).coerceIn(w * 0.46f, maxBoxW)
+                val boxH = (lines.size * lineHeight) + 34f
+                val topY = h * 0.048f
+
                 val boxRect = RectF(
-                    (w - textWidth) / 2f - 36f,
-                    h * 0.17f,
-                    (w + textWidth) / 2f + 36f,
-                    h * 0.26f
+                    (w - boxW) / 2f,
+                    topY,
+                    (w + boxW) / 2f,
+                    topY + boxH
                 )
 
+                canvas.save()
+                canvas.scale(scalePop, scalePop, boxRect.centerX(), boxRect.centerY())
+
+                // Soft shadow behind hook card
                 paint.style = Paint.Style.FILL
+                paint.color = Color.argb((170 * fadeOut).toInt(), 0, 0, 0)
+                canvas.drawRoundRect(
+                    RectF(boxRect.left + 4f, boxRect.top + 8f, boxRect.right + 4f, boxRect.bottom + 8f),
+                    24f, 24f, paint
+                )
+
+                // Sleek dark-navy & crimson gradient pill card
                 paint.shader = LinearGradient(
                     boxRect.left, boxRect.top, boxRect.right, boxRect.bottom,
-                    Color.argb((235 * fadeOut).toInt(), 255, 42, 109),
-                    Color.argb((235 * fadeOut).toInt(), 15, 23, 42),
+                    Color.argb((240 * fadeOut).toInt(), 15, 23, 42),
+                    Color.argb((240 * fadeOut).toInt(), 42, 16, 46),
                     Shader.TileMode.CLAMP
                 )
                 canvas.drawRoundRect(boxRect, 24f, 24f, paint)
                 paint.shader = null
 
+                // Glowing border
                 strokePaint.color = Color.argb(alpha, 0, 240, 255)
-                strokePaint.strokeWidth = 4f
+                strokePaint.strokeWidth = 3.5f
                 canvas.drawRoundRect(boxRect, 24f, 24f, strokePaint)
 
+                // Draw each wrapped line cleanly centered inside boxRect
                 textPaint.color = Color.argb(alpha, 255, 255, 255)
-                canvas.drawText(headline, w / 2f, boxRect.centerY() + textPaint.textSize * 0.34f, textPaint)
+                var currentY = boxRect.top + 22f + textPaint.textSize * 0.85f
+                for (line in lines) {
+                    canvas.drawText(line, boxRect.centerX(), currentY, textPaint)
+                    currentY += lineHeight
+                }
+
                 canvas.restore()
             }
+        }
+
+        private fun wrapTextLines(text: String, paint: Paint, maxWidth: Float, maxLines: Int): List<String> {
+            val words = text.split(Regex("\\s+")).filter { it.isNotBlank() }
+            if (words.isEmpty()) return emptyList()
+
+            val lines = mutableListOf<String>()
+            var currentLine = StringBuilder()
+
+            for (word in words) {
+                val candidate = if (currentLine.isEmpty()) word else "${currentLine} $word"
+                if (paint.measureText(candidate) <= maxWidth) {
+                    currentLine = StringBuilder(candidate)
+                } else {
+                    if (currentLine.isNotEmpty()) {
+                        lines.add(currentLine.toString())
+                        if (lines.size >= maxLines) break
+                    }
+                    currentLine = StringBuilder(word)
+                }
+            }
+            if (lines.size < maxLines && currentLine.isNotEmpty()) {
+                lines.add(currentLine.toString())
+            }
+            return lines
         }
 
         private fun drawTransitionEffect(canvas: Canvas, timeMs: Long) {
@@ -519,14 +610,14 @@ object VideoMontageEngine {
                     when (config.transitionIndex) {
                         0 -> {
                             paint.style = Paint.Style.FILL
-                            paint.color = Color.argb((165 * intensity).toInt(), 255, 255, 255)
+                            paint.color = Color.argb((150 * intensity).toInt(), 255, 255, 255)
                             canvas.drawRect(0f, 0f, w, h, paint)
                         }
                         1 -> {
                             paint.style = Paint.Style.FILL
-                            paint.color = Color.argb((155 * intensity).toInt(), 0, 240, 255)
+                            paint.color = Color.argb((145 * intensity).toInt(), 0, 240, 255)
                             canvas.drawRect(0f, h * 0.25f, w, h * 0.36f, paint)
-                            paint.color = Color.argb((155 * intensity).toInt(), 255, 42, 109)
+                            paint.color = Color.argb((145 * intensity).toInt(), 255, 42, 109)
                             canvas.drawRect(0f, h * 0.62f, w, h * 0.74f, paint)
                         }
                         2 -> {
@@ -553,13 +644,13 @@ object VideoMontageEngine {
             val h = height.toFloat()
 
             val elapsed = (timeMs - active.startMs).coerceAtLeast(0L)
-            val popScale = if (elapsed < 110L) (0.85f + (elapsed / 110f) * 0.15f) else 1.0f
+            val popScale = if (elapsed < 110L) (0.86f + (elapsed / 110f) * 0.14f) else 1.0f
 
             canvas.save()
-            canvas.scale(popScale, popScale, w / 2f, h * 0.78f)
+            canvas.scale(popScale, popScale, w / 2f, h * 0.80f)
 
-            val baseSize = w * 0.056f
-            val hiSize = w * 0.064f
+            val baseSize = w * 0.054f
+            val hiSize = w * 0.062f
             val spaceW = baseSize * 0.34f
 
             val words = active.styledWords
@@ -577,34 +668,38 @@ object VideoMontageEngine {
                 if (i < words.lastIndex) totalWordsWidth += spaceW
             }
 
-            val clampedTotalW = totalWordsWidth.coerceAtMost(w * 0.88f)
+            // Auto-scale down slightly if a 3-word phrase is extra wide so it never overflows
+            val maxAllowedW = w * 0.86f
+            val widthScale = if (totalWordsWidth > maxAllowedW) (maxAllowedW / totalWordsWidth) else 1.0f
+            val finalTotalW = totalWordsWidth * widthScale
+
             val bgRect = RectF(
-                (w - clampedTotalW) / 2f - 32f,
-                h * 0.732f,
-                (w + clampedTotalW) / 2f + 32f,
-                h * 0.828f
+                (w - finalTotalW) / 2f - 28f,
+                h * 0.752f,
+                (w + finalTotalW) / 2f + 28f,
+                h * 0.848f
             )
 
             paint.style = Paint.Style.FILL
-            paint.color = Color.argb(220, 10, 15, 28)
+            paint.color = Color.argb(232, 8, 12, 24)
             canvas.drawRoundRect(bgRect, 22f, 22f, paint)
 
-            strokePaint.color = Color.argb(220, 0, 240, 255)
+            strokePaint.color = Color.argb(225, 0, 240, 255)
             strokePaint.strokeWidth = 3.5f
             canvas.drawRoundRect(bgRect, 22f, 22f, strokePaint)
 
-            var cursorRightX = (w + clampedTotalW) / 2f
-            val baselineY = bgRect.centerY() + baseSize * 0.34f
+            var cursorRightX = (w + finalTotalW) / 2f
+            val baselineY = bgRect.centerY() + (baseSize * widthScale) * 0.34f
             for (i in words.indices) {
                 val sw = words[i]
-                wordPaint.textSize = if (sw.isHighlighted) hiSize else baseSize
+                wordPaint.textSize = (if (sw.isHighlighted) hiSize else baseSize) * widthScale
                 wordPaint.color = try {
                     Color.parseColor(sw.colorHex)
                 } catch (_: Exception) {
                     Color.WHITE
                 }
                 canvas.drawText(sw.word, cursorRightX, baselineY, wordPaint)
-                cursorRightX -= (widths[i] + spaceW)
+                cursorRightX -= (widths[i] + spaceW) * widthScale
             }
 
             canvas.restore()

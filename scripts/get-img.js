@@ -5,8 +5,8 @@ const path = require("path");
 const ASSETS_DIR = path.resolve(__dirname, "..", "public");
 
 const REQUIRED_ASSETS = [
-  { query: "explainer infographic chart png", filename: "explainer-1.png" },
-  { query: "breaking news overlay graphic", filename: "explainer-2.jpg" },
+  { query: "football celebration stadium photo", filename: "football-1.jpg" },
+  { query: "sports match scoreboard graphic", filename: "football-2.png" },
 ];
 
 async function downloadAssets(assets) {
