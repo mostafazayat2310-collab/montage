@@ -13,10 +13,11 @@ object SmartTextEngine {
         "تحدي", "بطل", "فوز", "خسارة", "أخيراً", "اخيرا", "بدون"
     )
 
-    private val numberRegex = Regex(".*[0-9٠-٩%$€£]+.*")
+    private val numberRegex = Regex(".*[0-9٠-٩%\\u0024€£]+.*")
+    private val punctuationRegex = Regex("[،.؟!؛:\"()\\[\\]{}]")
 
     fun tokenizeAndHighlight(phrase: String, highlightEnabled: Boolean): List<StyledWord> {
-        val rawWords = phrase.trim().split(Regex("\s+")).filter { it.isNotBlank() }
+        val rawWords = phrase.trim().split(Regex("\\s+")).filter { it.isNotBlank() }
         if (rawWords.isEmpty()) return emptyList()
 
         if (!highlightEnabled) {
@@ -25,7 +26,7 @@ object SmartTextEngine {
 
         var anyHighlighted = false
         val styled = rawWords.map { token ->
-            val stripped = token.replace(Regex("[،.؟!؛:"()\[\]{}]"), "")
+            val stripped = token.replace(punctuationRegex, "")
             when {
                 numberRegex.matches(stripped) -> {
                     anyHighlighted = true
@@ -51,8 +52,8 @@ object SmartTextEngine {
 
     fun generateHookIdeas(scriptText: String): List<String> {
         val clean = scriptText.trim()
-        val keywords = clean.split(Regex("\s+"))
-            .map { it.replace(Regex("[،.؟!؛:"]"), "") }
+        val keywords = clean.split(Regex("\\s+"))
+            .map { it.replace(punctuationRegex, "") }
             .filter { it.length >= 4 }
             .distinct()
             .take(3)

@@ -31,6 +31,7 @@ import androidx.media3.transformer.Effects
 import androidx.media3.transformer.ExportException
 import androidx.media3.transformer.ExportResult
 import androidx.media3.transformer.Transformer
+import com.google.common.collect.ImmutableList
 import java.io.File
 import java.io.FileInputStream
 import kotlin.math.PI
@@ -134,7 +135,7 @@ object VideoMontageEngine {
                 clipOffsetMs = clip.outputStartMs,
                 config = effectiveConfig
             )
-            val overlayEffect = OverlayEffect(listOf(dynamicOverlay))
+            val overlayEffect = OverlayEffect(ImmutableList.of(dynamicOverlay))
 
             val effects = Effects(
                 listOf(audioProcessor),

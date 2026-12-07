@@ -294,8 +294,7 @@ class MainActivity : AppCompatActivity() {
                     Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
                 )
             }
-            if (idx < segments.lastIndex) sb.append("
-")
+            if (idx < segments.lastIndex) sb.append("\n")
         }
 
         AlertDialog.Builder(this)

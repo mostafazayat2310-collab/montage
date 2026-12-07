@@ -229,7 +229,7 @@ object VoiceCaptionAnalyzer {
         val clean = rawScript.trim()
         if (clean.isEmpty()) return emptyList()
 
-        val words = clean.split(Regex("\s+")).filter { it.isNotBlank() }
+        val words = clean.split(Regex("\\s+")).filter { it.isNotBlank() }
         if (words.isEmpty()) return emptyList()
 
         val chunks = mutableListOf<String>()
